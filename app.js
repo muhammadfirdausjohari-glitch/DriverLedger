@@ -3,10 +3,11 @@ import * as C from './calc.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const DEFAULTS = { id: 'main', reserveSenPerKm: 8, kmPerL: 20, fuelSenPerL: 205, weekStart: 1, theme: 'auto', lastBackup: null, backupRemindDays: 7, useMeasured: true };
-let S = { ...DEFAULTS }, sessions = [], trips = [], fuelLogs = [], view = 'dashboard', filter = { key: 'month', from: '', to: '' };
+const DEFAULTS = { id: 'main', reserveSenPerKm: 8, kmPerL: 20, fuelSenPerL: 205, weekStart: 1, theme: 'auto', lastBackup: null, backupRemindDays: 7, useMeasured: true, allocateFixed: false, remindDays: 30, remindKm: 500 };
+let S = { ...DEFAULTS }, sessions = [], trips = [], fuelLogs = [], maint = [], wallet = [], repTab = 'profit', view = 'dashboard', filter = { key: 'month', from: '', to: '' };
 
 async function load() {
+  maint = await all('maintenance_logs'); wallet = await all('wallet_transactions');
   trips = await all('vehicle_trips'); fuelLogs = await all('fuel_logs'); sessions = (await all('grab_sessions')).sort((a, b) => (b.date + (b.start || '')).localeCompare(a.date + (a.start || ''))); }
 async function init() {
   await openDB();
@@ -23,7 +24,7 @@ function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('s
 /* ---------- views ---------- */
 function render() {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === view));
-  const v = { dashboard: vDash, trips: vTrips, fuel: vFuel, settings: vSet }[view];
+  const v = { dashboard: vDash, trips: vTrips, fuel: vFuel, reports: vReports, settings: vSet }[view];
   $('#main').innerHTML = v ? v() : vSoon(view);
   window.scrollTo(0, 0);
 }
@@ -46,28 +47,34 @@ function fuelBasis() {
   return `manual ${C.fmtNum(S.kmPerL)} km/L`;
 }
 
+const sumBy = (a, k) => a.reduce((x, y) => x + (y[k] || 0), 0);
+const currentOdo = () => Math.max(Number(lastOdoAll()) || 0, ...maint.map(m => m.odo || 0));
 function vDash() {
-  const t = C.klToday(), r = range(), cf = cfg();
-  const m = C.summarise(inR(sessions, r), cf), td = C.summarise(sessions.filter(s => s.date === t), cf);
-  const mc = C.mileageByCategory(C.usageRecords(inR(sessions, r), inR(trips, r)));
-  const bought = inR(fuelLogs, r).reduce((a, f) => a + f.amount, 0);
+  const t = C.klToday(), r = range(), cf = cfg(), ss = inR(sessions, r), tr = inR(trips, r);
+  const m = C.summarise(ss, cf), td = C.summarise(sessions.filter(s => s.date === t), cf), adj = C.walletAdjust(inR(wallet, r));
+  const profit = m.profit + adj.net, netBefore = m.netBefore + adj.net, margin = m.gross > 0 ? profit / m.gross * 100 : null;
+  const mc = C.mileageByCategory(C.usageRecords(ss, tr)), bought = sumBy(inR(fuelLogs, r), 'amount');
+  const flow = C.cashFlow(ss, tr, inR(fuelLogs, r), inR(maint, r), inR(wallet, r), S), mt = C.maintTotals(inR(maint, r));
+  const due = C.reminders(maint, t, currentOdo(), S.remindDays, S.remindKm).filter(x => x.status !== 'ok'), over = due.filter(x => x.status === 'overdue').length;
   const stale = sessions.length && (!S.lastBackup || (Date.now() - new Date(S.lastBackup)) / 864e5 > S.backupRemindDays);
   return `<h1>DriveLedger</h1>
   ${stale ? `<div class="note">${S.lastBackup ? 'Last backup was more than ' + S.backupRemindDays + ' days ago.' : 'You have not made a backup yet.'} <a href="#" data-act="nav" data-v="settings" style="color:inherit;font-weight:700">Back up now</a></div>` : ''}
+  ${due.length ? `<div class="note">${due.length} maintenance reminder${due.length > 1 ? 's' : ''}${over ? `, ${over} overdue` : ''}. <a href="#" data-act="gomaint" style="color:inherit;font-weight:700">View</a></div>` : ''}
   ${filterBar()}
   ${sessions.length ? '' : `<div class="empty">No sessions yet. Log your first GrabCar session, or load sample data in Settings to explore.</div>`}
-  <div class="hero"><span>Estimated net profit</span><div class="big">${C.fmtRM(m.profit)}</div>
-    <div class="row"><span>Gross ${C.fmtRM(m.gross)}</span><span>Margin ${m.margin == null ? '–' : C.fmtNum(m.margin) + '%'}</span><span>Today ${C.fmtRM(td.gross)}</span></div></div>
-  <div class="quick"><button class="btn" data-act="add">Session</button><button class="btn alt" data-act="addfuel">Refuel</button><button class="btn alt" data-act="addtrip">Other trip</button></div>
+  <div class="hero"><span>Estimated net profit</span><div class="big">${C.fmtRM(profit)}</div>
+    <div class="row"><span>Gross ${C.fmtRM(m.gross)}</span><span>Margin ${margin == null ? '–' : C.fmtNum(margin) + '%'}</span><span>Today ${C.fmtRM(td.gross)}</span></div></div>
+  <div class="quick"><button class="btn" data-act="add">Session</button><button class="btn alt" data-act="addfuel">Refuel</button><button class="btn alt" data-act="addtrip">Other trip</button><button class="btn alt" data-act="addmaint">Maintenance</button></div>
   <div class="grid">
-    ${tile('Net before vehicle costs', C.fmtRM(m.netBefore))}${tile('Completed trips', m.trips)}
+    ${tile('Net before vehicle costs', C.fmtRM(netBefore))}${tile('Completed trips', m.trips)}
     ${tile('Online hours', C.fmtNum(m.hours))}${tile('GrabCar km', C.fmtNum(m.km))}
     ${tile('Total vehicle km', C.fmtNum(mc.total))}${tile('GrabCar share of km', mc.total > 0 ? C.fmtNum(mc.grabcar / mc.total * 100) + '%' : '–')}
     ${tile('Gross per km', perKm(m.grossPerKm))}${tile('Gross per hour', perHr(m.grossPerHr))}
-    ${tile('Profit per km', perKm(m.profitPerKm))}${tile('Fuel bought (actual)', C.fmtRM(bought))}
-    ${tile('Fuel for GrabCar (est.)', C.fmtRM(m.fuel))}${tile('Maintenance reserve', C.fmtRM(m.reserve))}
+    ${tile('Profit per km', perKm(m.km > 0 ? profit / m.km : null))}${tile('Net cash flow (actual)', C.fmtRM(flow.net))}
+    ${tile('Fuel bought (actual)', C.fmtRM(bought))}${tile('Fuel for GrabCar (est.)', C.fmtRM(m.fuel))}
+    ${tile('Maintenance paid (actual)', C.fmtRM(mt.wear))}${tile('Maintenance reserve', C.fmtRM(m.reserve))}
   </div>
-  <p class="mut" style="margin-top:14px">Profit subtracts the estimated GrabCar fuel (${fuelBasis()}) and the maintenance reserve. “Fuel bought” is what you paid at the pump and is not deducted a second time. Workshop records and savings arrive in Phases 3 and 4.</p>`;
+  <p class="mut" style="margin-top:14px">Estimated profit subtracts estimated GrabCar fuel (${fuelBasis()}) and the maintenance reserve, plus wallet cashback and deductions. Actual fuel and maintenance paid are shown for reference and are never deducted a second time. Open Reports for the three profit views. Savings arrive in Phase 4.</p>`;
 }
 
 function vTrips() {
@@ -115,12 +122,14 @@ function vFuel() {
 
 function vSet() {
   const sel = (v, o) => o.map(([k, l]) => `<option value="${k}" ${String(v) === String(k) ? 'selected' : ''}>${l}</option>`).join('');
-  const hasSample = [...sessions, ...trips, ...fuelLogs].some(s => s.sample), hasData = sessions.length || trips.length || fuelLogs.length;
+  const hasSample = [...sessions, ...trips, ...fuelLogs, ...maint, ...wallet].some(s => s.sample), hasData = sessions.length || trips.length || fuelLogs.length || maint.length || wallet.length;
   return `<h1>Settings</h1>
   <form id="setf"><label>Maintenance reserve (RM per km)<input name="reserve" inputmode="decimal" value="${S.reserveSenPerKm / 100}"></label>
   <label>Fuel efficiency (km per L)<input name="kmPerL" inputmode="decimal" value="${S.kmPerL}"></label>
   <label>Petrol price (RM per L)<input name="price" inputmode="decimal" value="${S.fuelSenPerL / 100}"></label>
   <label>Fuel cost basis<select name="fb">${sel(S.useMeasured ? 1 : 0, [[1, 'Measured when available'], [0, 'Always manual']])}</select></label>
+  <label>Insurance and road tax in GrabCar cash flow<select name="af">${sel(S.allocateFixed ? 1 : 0, [[0, 'Not charged to GrabCar'], [1, 'Charge GrabCar km share']])}</select></label>
+  <label>Remind me within (days)<input name="rd" inputmode="numeric" value="${S.remindDays}"></label><label>Remind me within (km)<input name="rk" inputmode="numeric" value="${S.remindKm}"></label>
   <label>Week starts on<select name="ws">${sel(S.weekStart, [[1, 'Monday'], [0, 'Sunday']])}</select></label>
   <label>Appearance<select name="theme">${sel(S.theme, [['auto', 'Match iPhone'], ['light', 'Light'], ['dark', 'Dark']])}</select></label>
   <label>Backup reminder (days)<input name="remind" inputmode="numeric" value="${S.backupRemindDays}"></label>
@@ -240,6 +249,108 @@ async function saveFuel(id) {
   await load(); $('#sheet').remove(); render(); toast('Refuel saved');
 }
 
+/* ---------- reports: profitability, maintenance, wallet ---------- */
+const line = (l, v, cls = '') => `<div class="item" style="min-height:44px"><span>${l}</span><b class="${cls}">${v}</b></div>`;
+const neg = v => v ? '-' + C.fmtRM(v) : C.fmtRM(0);
+function vReports() {
+  const tabs = [['profit', 'Profitability'], ['maint', 'Maintenance'], ['wallet', 'Wallet']];
+  return `<h1>Reports</h1><div class="chips">${tabs.map(([k, l]) => `<button class="chip ${repTab === k ? 'on' : ''}" data-act="reptab" data-t="${k}">${l}</button>`).join('')}</div>${filterBar()}` + ({ profit: repProfit, maint: repMaint, wallet: repWallet }[repTab])();
+}
+function repProfit() {
+  const r = range(), cf = cfg(), ss = inR(sessions, r), m = C.summarise(ss, cf), w = inR(wallet, r), adj = C.walletAdjust(w);
+  const f = C.cashFlow(ss, inR(trips, r), inR(fuelLogs, r), inR(maint, r), w, S), rr = C.reserveReport(sessions, trips, maint, S), pct = C.fmtNum(f.share * 100, 0);
+  const prof = m.profit + adj.net;
+  return `<h2>1. Actual cash flow (GrabCar share)</h2><div class="list">
+  ${line('Gross earnings', C.fmtRM(f.gross))}${line('Platform fees', neg(f.fees))}${line('Tolls, parking, other', neg(f.direct))}
+  ${line(`Fuel paid (${pct}% share)`, neg(f.fuelShare))}${line(`Maintenance paid (${pct}% share)`, neg(f.maintShare))}${S.allocateFixed ? line('Insurance and road tax share', neg(f.fixedShare)) : ''}
+  ${line('Wallet cashback', C.fmtRM(f.cashback))}${line('Wallet deductions', neg(f.deduction))}${line('<b>Net cash flow</b>', C.fmtRM(f.net), f.net < 0 ? 'neg' : '')}</div>
+  <p class="mut">Fuel and maintenance you actually paid are split by GrabCar's share of kilometres (${pct}%). Not charged to GrabCar: ${C.fmtRM(f.otherPaid)} for commuting, personal and household use${S.allocateFixed ? '' : ', including insurance and road tax'}.</p>
+  <h2>2. Estimated operational profit</h2><div class="list">
+  ${line('Gross earnings', C.fmtRM(m.gross))}${line('Platform fees, tolls, parking, other', neg(m.feeDeducted + m.direct))}${line('Wallet cashback less deductions', C.fmtRM(adj.net))}
+  ${line('<b>Net before vehicle costs</b>', C.fmtRM(m.netBefore + adj.net))}${line(`Estimated fuel (${fuelBasis()})`, neg(m.fuel))}${line('Maintenance reserve', neg(m.reserve))}
+  ${line('<b>Sustainable profit</b>', C.fmtRM(prof), prof < 0 ? 'neg' : '')}${line('Margin', m.gross > 0 ? C.fmtNum(prof / m.gross * 100) + '%' : '–')}
+  ${line('Profit per km', perKm(m.km > 0 ? prof / m.km : null))}${line('Profit per hour', perHr(m.hours > 0 ? prof / m.hours : null))}</div>
+  <p class="mut">This view uses the maintenance reserve, not actual workshop bills, so the same cost is never deducted twice.</p>
+  <h2>3. Reserves and liabilities</h2><div class="list">
+  ${line('Reserve accrued (this period)', C.fmtRM(m.reserve))}${line('Reserve balance (all time)', C.fmtRM(rr.balance), rr.balance < 0 ? 'neg' : '')}</div>
+  <p class="mut">A positive balance means you have set aside more than GrabCar's share of actual repairs. See the Maintenance tab for details and reminders.</p>`;
+}
+function repMaint() {
+  const r = range(), cf = cfg(), logs = inR(maint, r).sort((a, b) => b.date.localeCompare(a.date)), mt = C.maintTotals(logs), rr = C.reserveReport(sessions, trips, maint, S);
+  const rem = C.reminders(maint, C.klToday(), currentOdo(), S.remindDays, S.remindKm), res = C.summarise(inR(sessions, r), cf).reserve;
+  const remRows = rem.map(x => `<button class="item" data-act="editmaint" data-id="${x.log.id}"><span><b>${C.MAINT[x.cat]}</b><br><span class="mut">${x.why.join(', ')}</span></span><span class="r">${x.status === 'overdue' ? '<b class="neg">Overdue</b>' : x.status === 'soon' ? '<span class="tag">DUE SOON</span>' : '<span class="mut">OK</span>'}</span></button>`).join('');
+  const row = x => `<button class="item" data-act="editmaint" data-id="${x.id}"><span><b>${C.fmtDate(x.date)}</b>${x.sample ? '<span class="tag">SAMPLE</span>' : ''}<br><span class="mut">${C.MAINT[x.category]}${x.workshop ? ', ' + esc(x.workshop) : ''}</span></span><span class="r"><b>${C.fmtRM(x.total)}</b><span class="sub">odo ${x.odo}</span></span></button>`;
+  return `<button class="btn" style="margin:0 0 4px" data-act="addmaint">Log maintenance</button>
+  <h2>Reminders</h2>${remRows ? `<div class="list">${remRows}</div>` : '<p class="mut">No reminders. Add a next service date or mileage when you log maintenance.</p>'}
+  <h2>Reserve and actual spend</h2><div class="grid">${tile('Reserve accrued (period)', C.fmtRM(res))}${tile('Maintenance paid (period)', C.fmtRM(mt.wear))}
+  ${tile('Reserve balance (all time)', C.fmtRM(rr.balance))}${tile('Insurance and road tax', C.fmtRM(mt.fixed))}</div>
+  <p class="mut">Reserve is what profit sets aside per GrabCar km. Maintenance paid is the whole vehicle's wear-and-tear bills (all uses). The balance compares the reserve with GrabCar's ${C.fmtNum(rr.share * 100, 0)}% km share of those bills. Insurance and road tax are fixed costs, tracked separately.</p>
+  <h2>Records</h2>${logs.length ? `<div class="list">${logs.map(row).join('')}</div>` : '<div class="empty">No maintenance records in this period.</div>'}`;
+}
+function repWallet() {
+  const r = range(), txs = inR(wallet, r).sort((a, b) => b.date.localeCompare(a.date)), bal = C.walletBalance(wallet);
+  const weeks = C.walletWeekly(sessions, wallet, S.weekStart).filter(w => C.addDays(w.week, 6) >= r[0] && w.week <= r[1]);
+  const co = txs.filter(t => t.type === 'cashout' && t.status !== 'pending'), cashed = sumBy(co, 'amount'), recv = co.reduce((a, t) => a + (t.received ?? t.amount), 0);
+  const wrow = w => `<div class="item"><span><b>Week of ${C.fmtDate(w.week)}</b><br><span class="mut">Sessions ${C.fmtRM(w.sessionIncome)}, wallet ${C.fmtRM(w.credits)}</span>
+    ${w.cashout || w.pending ? `<span class="sub">Cash-out ${C.fmtRM(w.cashout)}, received ${C.fmtRM(w.received)}${w.pending ? ', pending ' + C.fmtRM(w.pending) : ''}</span>` : ''}
+    ${w.feeWarn ? '<span class="sub neg">Session fees and wallet deductions both exist. Check they are not the same charge.</span>' : ''}</span>
+    <span class="r">${w.status === 'none' ? '<span class="mut">Not recorded</span>' : w.status === 'ok' ? '<b>Matches</b>' : `<b class="neg">Off by ${C.fmtRM(Math.abs(w.diff))}</b><span class="sub">${w.diff < 0 ? 'wallet is lower' : 'wallet is higher'}</span>`}</span></div>`;
+  const trow = t => `<button class="item" data-act="editwallet" data-id="${t.id}"><span><b>${C.fmtDate(t.date)}</b>${t.sample ? '<span class="tag">SAMPLE</span>' : ''}<br><span class="mut">${C.WTYPES[t.type]}${t.status === 'pending' ? ', pending' : ''}</span></span><span class="r"><b>${C.fmtRM(t.amount)}</b>${t.type === 'cashout' && t.status !== 'pending' && t.received != null && t.received !== t.amount ? `<span class="sub">received ${C.fmtRM(t.received)}</span>` : ''}</span></button>`;
+  return `<button class="btn" style="margin:0 0 4px" data-act="addwallet">Add wallet transaction</button>
+  <div class="grid">${tile('Wallet balance (est.)', C.fmtRM(bal.balance))}${tile('Pending cash-outs', C.fmtRM(bal.pending))}${tile('Cashed out (period)', C.fmtRM(cashed))}${tile('Cash-out fees (period)', C.fmtRM(cashed - recv))}</div>
+  <p class="mut">Cash-outs move money you already earned, so they are never added to income. Income always comes from your sessions. Only cashback (adds) and wallet deductions (subtract) change profit.</p>
+  <h2>Weekly reconciliation</h2>${weeks.length ? `<div class="list">${weeks.map(wrow).join('')}</div>` : '<div class="empty">No weeks in this period.</div>'}
+  <h2>Transactions</h2>${txs.length ? `<div class="list">${txs.map(trow).join('')}</div>` : '<div class="empty">No wallet transactions in this period.</div>'}`;
+}
+
+function openMaint(x) {
+  x = x || { date: C.klToday(), odo: lastOdoAll(), category: 'service' };
+  sheet(x.id ? 'Edit maintenance' : 'New maintenance', `<form id="mf" novalidate>
+    ${fld('date', 'Date', x.date, 'text', 'date')}${fld('odo', 'Odometer (km)', x.odo)}
+    ${selF('category', 'Category', x.category, Object.entries(C.MAINT), 'full')}
+    ${fld('workshop', 'Workshop or provider', x.workshop, 'text', 'text', 'full')}${fld('description', 'Description', x.description, 'text', 'text', 'full')}
+    ${fld('parts', 'Parts cost (RM)', sen(x.parts))}${fld('labour', 'Labour cost (RM)', sen(x.labour))}
+    ${fld('total', 'Total cost (RM). Blank = parts + labour', sen(x.total), 'decimal', 'text', 'full')}
+    ${fld('nextOdo', 'Next service at (km)', x.nextOdo)}${fld('nextDate', 'Next service date', x.nextDate, 'text', 'date')}
+    <label class="full">Notes<textarea name="notes" rows="2">${esc(x.notes)}</textarea></label>${actions('savemaint', x.id, 'delmaint', 'Save record')}</form>`);
+}
+async function saveMaint(id) {
+  const f = $('#mf').elements, err = m => { $('#err').textContent = m; };
+  const d = { date: f.date.value, odo: C.num(f.odo.value), category: f.category.value, workshop: f.workshop.value.trim(), description: f.description.value.trim(),
+    parts: C.toSen(f.parts.value), labour: C.toSen(f.labour.value), total: C.toSen(f.total.value), nextOdo: C.num(f.nextOdo.value), nextDate: f.nextDate.value || null, notes: f.notes.value.trim() };
+  if (!d.date) return err('Enter the date.');
+  if (!(d.odo > 0)) return err('Enter the odometer reading.');
+  if (!d.total) d.total = d.parts + d.labour;
+  else if (d.parts + d.labour > 0 && Math.abs(d.total - d.parts - d.labour) > 5) return err('Total does not equal parts plus labour. Fix one, or leave total blank.');
+  if (!(d.total > 0)) return err('Enter parts, labour or a total cost.');
+  if (d.nextOdo != null && d.nextOdo <= d.odo) return err('Next service mileage must be higher than the current odometer.');
+  if (d.nextDate && d.nextDate < d.date) return err('Next service date must be after the service date.');
+  if (maint.find(o => o.id !== id && o.date === d.date && o.odo === d.odo && o.category === d.category && o.total === d.total)) return err('This looks like a duplicate of an existing record.');
+  await put('maintenance_logs', { ...(id ? maint.find(x => x.id === id) : {}), ...d });
+  await load(); $('#sheet').remove(); render(); toast('Maintenance saved');
+}
+const WHINT = { wallet_earning: 'Wallet earning (check only)', incentive: 'Incentive credited (check only)', cash_fare: 'Cash fare collected (check only)', cashback: 'Cashback (adds to profit)', deduction: 'Wallet deduction (reduces profit)', cashout: 'Cash-out (transfer, not income)' };
+function openWallet(x) {
+  x = x || { date: C.klToday(), type: 'wallet_earning', status: 'completed' };
+  sheet(x.id ? 'Edit wallet transaction' : 'New wallet transaction', `<form id="wf" novalidate>
+    ${fld('date', 'Date', x.date, 'text', 'date')}${selF('status', 'Status', x.status, [['completed', 'Completed'], ['pending', 'Pending']])}
+    ${selF('type', 'Type', x.type, Object.entries(WHINT), 'full')}
+    ${fld('amount', 'Amount (RM)', sen(x.amount))}${fld('received', 'Amount received (cash-outs only)', sen(x.received))}
+    <p class="mut full" style="margin:0">Wallet earnings should include tips. Do not also enter these as extra session income.</p>
+    <label class="full">Notes<textarea name="notes" rows="2">${esc(x.notes)}</textarea></label>${actions('savewallet', x.id, 'delwallet', 'Save transaction')}</form>`);
+}
+async function saveWallet(id) {
+  const f = $('#wf').elements, err = m => { $('#err').textContent = m; };
+  const d = { date: f.date.value, type: f.type.value, status: f.status.value, amount: C.toSen(f.amount.value), received: C.toSen(f.received.value) || null, notes: f.notes.value.trim() };
+  if (!d.date) return err('Enter the date.');
+  if (!(d.amount > 0)) return err('Enter an amount above zero.');
+  if (d.type === 'cashout') { if (d.status === 'pending') d.received = null; else if (d.received == null) d.received = d.amount; if (d.received > d.amount) return err('Amount received cannot exceed the cash-out amount.'); }
+  else { d.received = null; if (d.status === 'pending') d.status = 'completed'; }
+  if (wallet.find(o => o.id !== id && o.date === d.date && o.type === d.type && o.amount === d.amount && o.status === d.status)) return err('This looks like a duplicate of an existing transaction.');
+  await put('wallet_transactions', { ...(id ? wallet.find(x => x.id === id) : {}), ...d });
+  await load(); $('#sheet').remove(); render(); toast('Transaction saved');
+}
+
 /* ---------- backup, sample data ---------- */
 async function exportBackup() {
   const data = await dumpAll(), name = `driveledger-backup-${C.klToday()}.json`;
@@ -286,13 +397,31 @@ async function loadSample() {
     if (i === 10 || i === 6 || i === 2) await fill(date, true);
     if (i === 8) await fill(date, false);
   }
+  await load();
+  const wk = {};
+  for (const x of sessions) { const w = C.weekStartOf(x.date, S.weekStart), o = (wk[w] ??= { e: 0, i: 0, c: 0 }); o.e += x.cashless + x.tips; o.i += x.incentives; o.c += x.cash; }
+  const keys = Object.keys(wk).sort(); let n = 0;
+  for (const w of keys) {
+    const o = wk[w], d = C.addDays(w, 6) > t ? t : C.addDays(w, 6), last = ++n === keys.length;
+    await mk('wallet_transactions', { date: w, type: 'wallet_earning', amount: o.e - (n === 2 ? 1250 : 0), status: 'completed' });
+    if (o.i) await mk('wallet_transactions', { date: w, type: 'incentive', amount: o.i, status: 'completed' });
+    await mk('wallet_transactions', { date: d, type: 'deduction', amount: Math.round(o.c * 0.1), status: 'completed', notes: 'Sample commission on cash jobs' });
+    const co = Math.round((o.e + o.i) * 0.9);
+    await mk('wallet_transactions', { date: d, type: 'cashout', amount: co, received: last ? null : co - 100, status: last ? 'pending' : 'completed' });
+  }
+  await mk('wallet_transactions', { date: C.addDays(t, -6), type: 'cashback', amount: 350, status: 'completed' });
+  await mk('maintenance_logs', { date: C.addDays(t, -45), odo: 44600, category: 'service', workshop: 'Sample Auto', description: 'Oil and filter service', parts: 8500, labour: 3000, total: 11500, nextOdo: odo + 300, nextDate: C.addDays(t, 20) });
+  await mk('maintenance_logs', { date: C.addDays(t, -200), odo: 38000, category: 'transmission', workshop: 'Sample Auto', description: 'Gearbox fluid', parts: 9000, labour: 3000, total: 12000, nextOdo: 46000 });
+  await mk('maintenance_logs', { date: C.addDays(t, -120), odo: 40100, category: 'tyres', workshop: 'Sample Tyres', description: 'Four tyres', parts: 48000, labour: 4000, total: 52000 });
+  await mk('maintenance_logs', { date: C.addDays(t, -5), odo: odo - 400, category: 'brake_pads', workshop: 'Sample Auto', description: 'Front pads', parts: 14000, labour: 6000, total: 20000 });
+  await mk('maintenance_logs', { date: C.addDays(t, -100), odo: 41800, category: 'insurance', workshop: 'Sample Insurer', description: 'Annual policy', total: 118000, nextDate: C.addDays(t, 265) });
   await load(); render(); toast('Sample data loaded');
 }
 
 /* ---------- events ---------- */
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
-  const a = b.dataset.act; if (a === 'nav' || a === 'saveset' || a === 'savesession' || a === 'savetrip' || a === 'savefuel') e.preventDefault();
+  const a = b.dataset.act; if (a === 'nav' || a === 'saveset' || a === 'savesession' || a === 'savetrip' || a === 'savefuel' || a === 'savemaint' || a === 'savewallet') e.preventDefault();
   if (a === 'nav') { view = b.dataset.v; render(); }
   else if (a === 'filter') { filter.key = b.dataset.k; render(); }
   else if (a === 'add') openForm();
@@ -300,6 +429,15 @@ document.addEventListener('click', async e => {
   else if (a === 'editrec') b.dataset.kind === 'trip' ? openTrip(trips.find(x => x.id === b.dataset.id)) : openForm(sessions.find(x => x.id === b.dataset.id));
   else if (a === 'addtrip') openTrip();
   else if (a === 'addfuel') openFuel();
+  else if (a === 'addmaint') openMaint();
+  else if (a === 'editmaint') openMaint(maint.find(x => x.id === b.dataset.id));
+  else if (a === 'addwallet') openWallet();
+  else if (a === 'editwallet') openWallet(wallet.find(x => x.id === b.dataset.id));
+  else if (a === 'savemaint') saveMaint(b.dataset.id || null);
+  else if (a === 'savewallet') saveWallet(b.dataset.id || null);
+  else if (a === 'delmaint' || a === 'delwallet') { if (confirm('Delete this record? This cannot be undone.')) { await del(a === 'delmaint' ? 'maintenance_logs' : 'wallet_transactions', b.dataset.id); await load(); $('#sheet').remove(); render(); toast('Deleted'); } }
+  else if (a === 'reptab') { repTab = b.dataset.t; render(); }
+  else if (a === 'gomaint') { view = 'reports'; repTab = 'maint'; render(); }
   else if (a === 'editfuel') openFuel(fuelLogs.find(x => x.id === b.dataset.id));
   else if (a === 'savetrip') saveTrip(b.dataset.id || null);
   else if (a === 'savefuel') saveFuel(b.dataset.id || null);
@@ -310,13 +448,13 @@ document.addEventListener('click', async e => {
   else if (a === 'saveset') {
     const g = n => $('#setf').elements[n].value, pos = (v, d) => (C.num(v) > 0 ? C.num(v) : d);
     S = { ...S, reserveSenPerKm: Math.max(0, Math.round((C.num(g('reserve')) || 0) * 100)), kmPerL: pos(g('kmPerL'), S.kmPerL), fuelSenPerL: Math.round(pos(g('price'), S.fuelSenPerL / 100) * 100),
-      weekStart: +g('ws'), useMeasured: g('fb') === '1', theme: g('theme'), backupRemindDays: Math.round(pos(g('remind'), 7)) };
+      weekStart: +g('ws'), useMeasured: g('fb') === '1', allocateFixed: g('af') === '1', remindDays: Math.round(pos(g('rd'), 30)), remindKm: Math.round(pos(g('rk'), 500)), theme: g('theme'), backupRemindDays: Math.round(pos(g('remind'), 7)) };
     await put('application_settings', S); applyTheme(); render(); toast('Settings saved');
   }
   else if (a === 'export') exportBackup();
   else if (a === 'import') $('#file').click();
   else if (a === 'sample') loadSample();
-  else if (a === 'rmsample') { if (confirm('Remove all sample sessions?')) { for (const [st, arr] of [['grab_sessions', sessions], ['vehicle_trips', trips], ['fuel_logs', fuelLogs]]) for (const x of arr.filter(x => x.sample)) await del(st, x.id); await load(); render(); toast('Sample data removed'); } }
+  else if (a === 'rmsample') { if (confirm('Remove all sample sessions?')) { for (const [st, arr] of [['grab_sessions', sessions], ['vehicle_trips', trips], ['fuel_logs', fuelLogs], ['maintenance_logs', maint], ['wallet_transactions', wallet]]) for (const x of arr.filter(x => x.sample)) await del(st, x.id); await load(); render(); toast('Sample data removed'); } }
   else if (a === 'reset') {
     if (confirm('Erase ALL DriveLedger data on this device? Export a backup first if unsure.') && confirm('Final confirmation: erase everything?')) {
       for (const s of ['grab_sessions', 'vehicle_trips', 'fuel_logs', 'maintenance_logs', 'wallet_transactions', 'financial_commitments', 'budget_categories', 'savings_transactions']) await clear(s);

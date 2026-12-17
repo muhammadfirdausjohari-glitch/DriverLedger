@@ -1,4 +1,4 @@
-const CACHE = 'driveledger-v2';
+const CACHE = 'driveledger-v3';
 const ASSETS = ['./', 'index.html', 'manifest.webmanifest', 'app.css', 'app.js', 'calc.js', 'db.js', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n !== CACHE).map(n => caches.delete(n)))).then(() => self.clients.claim())); });

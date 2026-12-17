@@ -129,3 +129,73 @@ export function fuelByMonth(logs) {
   const m = {}; for (const f of logs) m[f.date.slice(0, 7)] = (m[f.date.slice(0, 7)] || 0) + f.amount;
   return Object.entries(m).sort((a, b) => b[0].localeCompare(a[0]));
 }
+
+/* ---------- Phase 3: maintenance, wallet, profitability views ---------- */
+export const MAINT = { engine_oil: 'Engine oil', oil_filter: 'Oil filter', air_filter: 'Air filter', transmission: 'Transmission fluid', tyres: 'Tyres', brake_pads: 'Brake pads', battery: 'Battery', alignment: 'Wheel alignment and balancing', service: 'Scheduled servicing', repair: 'Unexpected repair', insurance: 'Insurance', road_tax: 'Road tax', other: 'Other vehicle expense' };
+export const FIXED_CATS = ['insurance', 'road_tax']; // fixed costs, kept apart from wear-and-tear
+export const WTYPES = { wallet_earning: 'Wallet earning', incentive: 'Incentive', cash_fare: 'Cash fare', cashback: 'Cashback', deduction: 'Wallet deduction', cashout: 'Cash-out' };
+const sumK = (a, k) => a.reduce((x, y) => x + (y[k] || 0), 0);
+export function maintTotals(logs) {
+  let wear = 0, fixed = 0;
+  for (const l of logs) FIXED_CATS.includes(l.category) ? fixed += l.total || 0 : wear += l.total || 0;
+  return { wear, fixed, all: wear + fixed };
+}
+// Only cashback (+) and deductions (-) affect profit. Earnings, incentives, cash fares and
+// cash-outs are reconciliation only, because income already comes from sessions.
+export function walletAdjust(w) {
+  let cashback = 0, deduction = 0;
+  for (const t of w) { if (t.type === 'cashback') cashback += t.amount || 0; else if (t.type === 'deduction') deduction += t.amount || 0; }
+  return { cashback, deduction, net: cashback - deduction };
+}
+export function cashFlow(ss, tr, fuel, maint, wallet, set) {
+  const m = summarise(ss, set), tot = mileageByCategory(usageRecords(ss, tr)).total, share = tot > 0 ? m.km / tot : 0;
+  const fuelPaid = sumK(fuel, 'amount'), mt = maintTotals(maint), adj = walletAdjust(wallet);
+  const fuelShare = Math.round(fuelPaid * share), maintShare = Math.round(mt.wear * share), fixedShare = set.allocateFixed ? Math.round(mt.fixed * share) : 0;
+  const net = m.gross - m.feeDeducted - m.direct - fuelShare - maintShare - fixedShare + adj.net;
+  return { gross: m.gross, fees: m.feeDeducted, direct: m.direct, share, fuelShare, maintShare, fixedShare, cashback: adj.cashback, deduction: adj.deduction, net,
+    otherPaid: (fuelPaid - fuelShare) + (mt.wear - maintShare) + (mt.fixed - fixedShare) };
+}
+// Reserve accrued (GrabCar km x rate) against GrabCar's km-share of actual wear-and-tear spend. Never both in one profit figure.
+export function reserveReport(sessions, trips, maint, set) {
+  const m = summarise(sessions, set), tot = mileageByCategory(usageRecords(sessions, trips)).total, share = tot > 0 ? m.km / tot : 0;
+  const actualShare = Math.round(maintTotals(maint).wear * share);
+  return { accrued: m.reserve, actualShare, balance: m.reserve - actualShare, share };
+}
+export function reminders(logs, today, odo, days = 30, km = 500) {
+  const latest = {};
+  for (const l of logs) { const c = latest[l.category]; if (!c || l.date > c.date || (l.date === c.date && l.odo > c.odo)) latest[l.category] = l; }
+  const rank = { ok: 0, soon: 1, overdue: 2 }, out = [];
+  for (const [cat, l] of Object.entries(latest)) {
+    if (!l.nextDate && !l.nextOdo) continue;
+    let st = 'ok'; const why = [], up = x => { if (rank[x] > rank[st]) st = x; };
+    if (l.nextDate) { const d = dayDiff(today, l.nextDate); if (d < 0) { up('overdue'); why.push(`${-d} days overdue`); } else if (d <= days) { up('soon'); why.push(`due in ${d} days`); } else why.push(`due ${fmtDate(l.nextDate)}`); }
+    if (l.nextOdo && odo) { const r = l.nextOdo - odo; if (r <= 0) { up('overdue'); why.push(`${fmtNum(-r, 0)} km overdue`); } else if (r <= km) { up('soon'); why.push(`in ${fmtNum(r, 0)} km`); } else why.push(`at ${fmtNum(l.nextOdo, 0)} km`); }
+    out.push({ cat, log: l, status: st, why });
+  }
+  return out.sort((a, b) => rank[b.status] - rank[a.status]);
+}
+export const weekStartOf = (date, ws = 1) => addDays(date, -((D(date).getUTCDay() - ws + 7) % 7));
+export function walletBalance(w) {
+  let credits = 0, deduct = 0, out = 0, pending = 0;
+  for (const t of w) {
+    const a = t.amount || 0;
+    if (['wallet_earning', 'incentive', 'cashback'].includes(t.type)) credits += a;
+    else if (t.type === 'deduction') deduct += a;
+    else if (t.type === 'cashout') { out += a; if (t.status === 'pending') pending += a; }
+  }
+  return { balance: credits - deduct - out, pending };
+}
+// Weekly reconciliation: wallet credits you recorded vs the wallet-bound income in your sessions.
+export function walletWeekly(sessions, wallet, ws = 1) {
+  const W = {}, g = d => (W[weekStartOf(d, ws)] ??= { week: weekStartOf(d, ws), sessionIncome: 0, sessionFees: 0, credits: 0, cashback: 0, deductions: 0, cashout: 0, received: 0, pending: 0 });
+  for (const s of sessions) { const w = g(s.date); w.sessionIncome += (s.cashless || 0) + (s.incentives || 0) + (s.tips || 0); if (!s.feeIncluded) w.sessionFees += s.fee || 0; }
+  for (const t of wallet) {
+    const w = g(t.date), a = t.amount || 0;
+    if (t.type === 'wallet_earning' || t.type === 'incentive') w.credits += a;
+    else if (t.type === 'cashback') w.cashback += a;
+    else if (t.type === 'deduction') w.deductions += a;
+    else if (t.type === 'cashout') { if (t.status === 'pending') w.pending += a; else { w.cashout += a; w.received += t.received ?? a; } }
+  }
+  return Object.values(W).map(w => { const diff = w.credits - w.sessionIncome, tracked = w.credits || w.cashout || w.deductions || w.pending || w.cashback;
+    return { ...w, diff, status: !tracked ? 'none' : Math.abs(diff) > 100 ? 'diff' : 'ok', feeWarn: w.sessionFees > 0 && w.deductions > 0 }; }).sort((a, b) => b.week.localeCompare(a.week));
+}
