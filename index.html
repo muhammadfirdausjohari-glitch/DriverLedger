@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en-MY" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b6b57">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="DriveLedger">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="app.css">
+<title>DriveLedger</title>
+</head>
+<body>
+<main id="main" aria-live="polite"></main>
+<nav id="nav">
+  <button data-act="nav" data-v="dashboard"><svg viewBox="0 0 24 24"><path d="M4 13h6V4H4zm10 7h6V4h-6zM4 20h6v-5H4z"/></svg>Dashboard</button>
+  <button data-act="nav" data-v="trips"><svg viewBox="0 0 24 24"><path d="M5 17h14M7 17l1.5-6h7L17 17M9 11l1-4h4l1 4"/><circle cx="8" cy="19" r="1.2"/><circle cx="16" cy="19" r="1.2"/></svg>Trips</button>
+  <button data-act="nav" data-v="fuel"><svg viewBox="0 0 24 24"><path d="M6 20V5h8v15M6 11h8M14 9h3l2 2v7a1.5 1.5 0 0 1-3 0v-4h-2"/></svg>Fuel</button>
+  <button data-act="nav" data-v="reports"><svg viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></svg>Reports</button>
+  <button data-act="nav" data-v="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>Settings</button>
+</nav>
+<input type="file" id="file" accept="application/json,.json" hidden>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
