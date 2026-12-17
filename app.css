@@ -39,3 +39,4 @@ label.chk{display:flex;align-items:center;gap:10px;color:var(--ink)}label.chk in
 .bar{position:relative;display:flex;justify-content:space-between;gap:8px;padding:9px 12px 11px;margin:6px 0;border-radius:10px;background:var(--card);border:1px solid var(--line);overflow:hidden;font-size:14px}
 .bar i{position:absolute;left:0;bottom:0;height:3px;background:var(--acc)}
 .sub{font-size:12px;color:var(--mut);display:block;margin-top:2px}
+.mnav{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px}.mnav b{font-size:17px}.mnav .chip{min-width:48px}

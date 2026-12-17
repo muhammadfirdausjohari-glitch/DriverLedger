@@ -199,3 +199,33 @@ export function walletWeekly(sessions, wallet, ws = 1) {
   return Object.values(W).map(w => { const diff = w.credits - w.sessionIncome, tracked = w.credits || w.cashout || w.deductions || w.pending || w.cashback;
     return { ...w, diff, status: !tracked ? 'none' : Math.abs(diff) > 100 ? 'diff' : 'ok', feeWarn: w.sessionFees > 0 && w.deductions > 0 }; }).sort((a, b) => b.week.localeCompare(a.week));
 }
+
+/* ---------- Phase 4: personal finance ---------- */
+export const KINDS = { essential: 'Essential expenses', longterm: 'Long-term savings and investments', shortterm: 'Short-term savings', discretionary: 'Discretionary spending' };
+export const STYPES = { longterm: 'Long-term savings or investment', shortterm: 'Short-term savings', emergency: 'Emergency fund', withdrawal: 'Withdrawal', cashback: 'Housing cashback (excluded)' };
+export const monthRange = ym => { const [y, m] = ym.split('-').map(Number); return [`${ym}-01`, iso(new Date(Date.UTC(y, m, 0)))]; };
+export const shiftMonth = (ym, n) => { const [y, m] = ym.split('-').map(Number); return iso(new Date(Date.UTC(y, m - 1 + n, 1))).slice(0, 7); };
+// Commitments are listed per scenario ('current' or 'future') and never mixed.
+export function commitTotals(commits, scenario) {
+  const items = commits.filter(c => c.scenario === scenario && c.active !== false), byKind = {}; let total = 0;
+  for (const c of items) { byKind[c.bucket] = (byKind[c.bucket] || 0) + (c.amount || 0); total += c.amount || 0; }
+  return { items, total, byKind };
+}
+// Housing cashback is recorded but excluded from every savings figure.
+export function savingsTotals(tx) {
+  const t = { longterm: 0, shortterm: 0, emergency: 0, withdrawn: 0, cashbackExcluded: 0 };
+  for (const x of tx) { const a = x.amount || 0; if (x.type === 'withdrawal') t.withdrawn += a; else if (x.type === 'cashback') t.cashbackExcluded += a; else if (x.type in t) t[x.type] += a; }
+  t.saved = t.longterm + t.shortterm + t.emergency; t.available = t.saved - t.withdrawn;
+  return t;
+}
+// One row per budget type (categories sharing a type are combined). Targets are a share of total income.
+export function budgetRows(cats, income, ct, sv) {
+  const g = {};
+  for (const c of cats) { const r = (g[c.kind] ??= { kind: c.kind, names: [], percent: 0 }); r.names.push(c.name); r.percent += c.percent || 0; }
+  return Object.values(g).map(r => ({ ...r, names: r.names.join(' + '), target: Math.round(Math.max(0, income) * r.percent / 100), planned: ct.byKind[r.kind] || 0,
+    actual: r.kind === 'longterm' ? sv.longterm : r.kind === 'shortterm' ? sv.shortterm + sv.emergency : null }));
+}
+export function scenarioSummary(salary, income, ct, target, avgPerDay) {
+  const free = income - ct.total, needed = Math.max(0, target + ct.total - salary);
+  return { free, gap: Math.max(0, target - free), needed, days: avgPerDay > 0 ? Math.ceil(needed / avgPerDay) : null };
+}

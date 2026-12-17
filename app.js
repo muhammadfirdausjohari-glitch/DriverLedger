@@ -3,10 +3,11 @@ import * as C from './calc.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const DEFAULTS = { id: 'main', reserveSenPerKm: 8, kmPerL: 20, fuelSenPerL: 205, weekStart: 1, theme: 'auto', lastBackup: null, backupRemindDays: 7, useMeasured: true, allocateFixed: false, remindDays: 30, remindKm: 500 };
-let S = { ...DEFAULTS }, sessions = [], trips = [], fuelLogs = [], maint = [], wallet = [], repTab = 'profit', view = 'dashboard', filter = { key: 'month', from: '', to: '' };
+const DEFAULTS = { id: 'main', reserveSenPerKm: 8, kmPerL: 20, fuelSenPerL: 205, weekStart: 1, theme: 'auto', lastBackup: null, backupRemindDays: 7, useMeasured: true, allocateFixed: false, remindDays: 30, remindKm: 500, salarySen: 220000, savingsTargetSen: 100000, grabMode: 'actual', grabPlanSen: 0, scenario: 'current' };
+let S = { ...DEFAULTS }, sessions = [], trips = [], fuelLogs = [], maint = [], wallet = [], commits = [], cats = [], savings = [], finMonth = C.klToday().slice(0, 7), repTab = 'profit', view = 'dashboard', filter = { key: 'month', from: '', to: '' };
 
 async function load() {
+  commits = await all('financial_commitments'); cats = (await all('budget_categories')).sort((a, b) => (a.order || 0) - (b.order || 0)); savings = await all('savings_transactions');
   maint = await all('maintenance_logs'); wallet = await all('wallet_transactions');
   trips = await all('vehicle_trips'); fuelLogs = await all('fuel_logs'); sessions = (await all('grab_sessions')).sort((a, b) => (b.date + (b.start || '')).localeCompare(a.date + (a.start || ''))); }
 async function init() {
@@ -14,7 +15,7 @@ async function init() {
   const saved = (await all('application_settings')).find(x => x.id === 'main');
   S = saved ? { ...DEFAULTS, ...saved } : await put('application_settings', { ...DEFAULTS });
   if (!(await all('vehicles')).length) await put('vehicles', { name: 'Perodua Bezza', fuelType: 'RON95' });
-  applyTheme(); await load(); render();
+  await seedFinance(); applyTheme(); await load(); render();
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
@@ -30,7 +31,7 @@ function render() {
 }
 const vSoon = v => { const [t, d] = { reports: ['Reports', 'Charts, breakdowns and CSV export arrive in Phase 5.'] }[v]; return `<h1>${t}</h1><div class="empty">${d}</div>`; };
 
-const tile = (l, v) => `<div class="tile"><span class="mut">${l}</span><b>${v}</b></div>`;
+const tile = (l, v, sub) => `<div class="tile"><span class="mut">${l}</span><b>${v}</b>${sub ? `<span class="sub">${sub}</span>` : ''}</div>`;
 const perKm = v => v == null ? '–' : C.fmtRM(Math.round(v)) + '/km';
 const perHr = v => v == null ? '–' : C.fmtRM(Math.round(v)) + '/h';
 
@@ -56,6 +57,7 @@ function vDash() {
   const mc = C.mileageByCategory(C.usageRecords(ss, tr)), bought = sumBy(inR(fuelLogs, r), 'amount');
   const flow = C.cashFlow(ss, tr, inR(fuelLogs, r), inR(maint, r), inR(wallet, r), S), mt = C.maintTotals(inR(maint, r));
   const due = C.reminders(maint, t, currentOdo(), S.remindDays, S.remindKm).filter(x => x.status !== 'ok'), over = due.filter(x => x.status === 'overdue').length;
+  const svAll = C.savingsTotals(savings), svMonth = C.savingsTotals(inR(savings, C.monthRange(t.slice(0, 7))));
   const stale = sessions.length && (!S.lastBackup || (Date.now() - new Date(S.lastBackup)) / 864e5 > S.backupRemindDays);
   return `<h1>DriveLedger</h1>
   ${stale ? `<div class="note">${S.lastBackup ? 'Last backup was more than ' + S.backupRemindDays + ' days ago.' : 'You have not made a backup yet.'} <a href="#" data-act="nav" data-v="settings" style="color:inherit;font-weight:700">Back up now</a></div>` : ''}
@@ -73,8 +75,9 @@ function vDash() {
     ${tile('Profit per km', perKm(m.km > 0 ? profit / m.km : null))}${tile('Net cash flow (actual)', C.fmtRM(flow.net))}
     ${tile('Fuel bought (actual)', C.fmtRM(bought))}${tile('Fuel for GrabCar (est.)', C.fmtRM(m.fuel))}
     ${tile('Maintenance paid (actual)', C.fmtRM(mt.wear))}${tile('Maintenance reserve', C.fmtRM(m.reserve))}
+    ${tile('Available savings', C.fmtRM(svAll.available))}${tile('Savings target (this month)', S.savingsTargetSen > 0 ? C.fmtNum(svMonth.available / S.savingsTargetSen * 100, 0) + '%' : '–', `${C.fmtRM(svMonth.available)} of ${C.fmtRM(S.savingsTargetSen)}`)}
   </div>
-  <p class="mut" style="margin-top:14px">Estimated profit subtracts estimated GrabCar fuel (${fuelBasis()}) and the maintenance reserve, plus wallet cashback and deductions. Actual fuel and maintenance paid are shown for reference and are never deducted a second time. Open Reports for the three profit views. Savings arrive in Phase 4.</p>`;
+  <p class="mut" style="margin-top:14px">Estimated profit subtracts estimated GrabCar fuel (${fuelBasis()}) and the maintenance reserve, plus wallet cashback and deductions. Actual fuel and maintenance paid are shown for reference and are never deducted a second time. Open Reports for the profit views, budget and savings.</p>`;
 }
 
 function vTrips() {
@@ -122,7 +125,7 @@ function vFuel() {
 
 function vSet() {
   const sel = (v, o) => o.map(([k, l]) => `<option value="${k}" ${String(v) === String(k) ? 'selected' : ''}>${l}</option>`).join('');
-  const hasSample = [...sessions, ...trips, ...fuelLogs, ...maint, ...wallet].some(s => s.sample), hasData = sessions.length || trips.length || fuelLogs.length || maint.length || wallet.length;
+  const hasSample = [...sessions, ...trips, ...fuelLogs, ...maint, ...wallet, ...savings].some(s => s.sample), hasData = sessions.length || trips.length || fuelLogs.length || maint.length || wallet.length || savings.length;
   return `<h1>Settings</h1>
   <form id="setf"><label>Maintenance reserve (RM per km)<input name="reserve" inputmode="decimal" value="${S.reserveSenPerKm / 100}"></label>
   <label>Fuel efficiency (km per L)<input name="kmPerL" inputmode="decimal" value="${S.kmPerL}"></label>
@@ -130,6 +133,9 @@ function vSet() {
   <label>Fuel cost basis<select name="fb">${sel(S.useMeasured ? 1 : 0, [[1, 'Measured when available'], [0, 'Always manual']])}</select></label>
   <label>Insurance and road tax in GrabCar cash flow<select name="af">${sel(S.allocateFixed ? 1 : 0, [[0, 'Not charged to GrabCar'], [1, 'Charge GrabCar km share']])}</select></label>
   <label>Remind me within (days)<input name="rd" inputmode="numeric" value="${S.remindDays}"></label><label>Remind me within (km)<input name="rk" inputmode="numeric" value="${S.remindKm}"></label>
+  <h2 class="full" style="margin:10px 0 0">Personal finance</h2><label>Net employment salary (RM per month)<input name="sal" inputmode="decimal" value="${S.salarySen / 100}"></label>
+  <label>Monthly savings target (RM)<input name="tgt" inputmode="decimal" value="${S.savingsTargetSen / 100}"></label>
+  <label>GrabCar income in budget<select name="gm">${sel(S.grabMode, [['actual', 'Actual net profit of the month'], ['plan', 'Planned amount below']])}</select></label><label>Planned GrabCar net (RM per month)<input name="gp" inputmode="decimal" value="${S.grabPlanSen / 100}"></label>
   <label>Week starts on<select name="ws">${sel(S.weekStart, [[1, 'Monday'], [0, 'Sunday']])}</select></label>
   <label>Appearance<select name="theme">${sel(S.theme, [['auto', 'Match iPhone'], ['light', 'Light'], ['dark', 'Dark']])}</select></label>
   <label>Backup reminder (days)<input name="remind" inputmode="numeric" value="${S.backupRemindDays}"></label>
@@ -253,8 +259,8 @@ async function saveFuel(id) {
 const line = (l, v, cls = '') => `<div class="item" style="min-height:44px"><span>${l}</span><b class="${cls}">${v}</b></div>`;
 const neg = v => v ? '-' + C.fmtRM(v) : C.fmtRM(0);
 function vReports() {
-  const tabs = [['profit', 'Profitability'], ['maint', 'Maintenance'], ['wallet', 'Wallet']];
-  return `<h1>Reports</h1><div class="chips">${tabs.map(([k, l]) => `<button class="chip ${repTab === k ? 'on' : ''}" data-act="reptab" data-t="${k}">${l}</button>`).join('')}</div>${filterBar()}` + ({ profit: repProfit, maint: repMaint, wallet: repWallet }[repTab])();
+  const tabs = [['profit', 'Profitability'], ['maint', 'Maintenance'], ['wallet', 'Wallet'], ['budget', 'Budget'], ['savings', 'Savings']];
+  return `<h1>Reports</h1><div class="chips">${tabs.map(([k, l]) => `<button class="chip ${repTab === k ? 'on' : ''}" data-act="reptab" data-t="${k}">${l}</button>`).join('')}</div>${['budget', 'savings'].includes(repTab) ? monthBar() : filterBar()}` + ({ profit: repProfit, maint: repMaint, wallet: repWallet, budget: repBudget, savings: repSavings }[repTab])();
 }
 function repProfit() {
   const r = range(), cf = cfg(), ss = inR(sessions, r), m = C.summarise(ss, cf), w = inR(wallet, r), adj = C.walletAdjust(w);
@@ -351,6 +357,119 @@ async function saveWallet(id) {
   await load(); $('#sheet').remove(); render(); toast('Transaction saved');
 }
 
+/* ---------- personal finance: budget and savings ---------- */
+async function seedFinance() {
+  if (!(await all('financial_commitments')).length) {
+    const base = [['Credit card', 90000], ['ASBF', 24600], ['SPayLater', 18400]];
+    for (const sc of ['current', 'future']) for (const [name, amount] of [...base, sc === 'current' ? ['Rental', 70000] : ['Housing instalment', 170000]])
+      await put('financial_commitments', { name, amount, scenario: sc, bucket: 'essential', active: true, notes: 'Initial reference value. Edit as needed.' });
+  }
+  if (!(await all('budget_categories')).length)
+    for (const [i, [name, percent, kind]] of [['Essential expenses', 50, 'essential'], ['Long-term savings and investments', 15, 'longterm'], ['Short-term savings', 5, 'shortterm'], ['Discretionary spending', 30, 'discretionary']].entries()) await put('budget_categories', { name, percent, kind, order: i });
+}
+const monthLabel = ym => new Date(ym + '-01T00:00:00Z').toLocaleDateString('en-MY', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const monthBar = () => `<div class="mnav"><button class="chip" data-act="mprev">‹</button><b>${monthLabel(finMonth)}</b><button class="chip" data-act="mnext">›</button></div>`;
+function monthIncome(ym) {
+  const r = C.monthRange(ym), actual = C.summarise(inR(sessions, r), cfg()).profit + C.walletAdjust(inR(wallet, r)).net, grab = S.grabMode === 'plan' ? S.grabPlanSen : actual;
+  return { salary: S.salarySen, grab, total: S.salarySen + grab };
+}
+function repBudget() {
+  const inc = monthIncome(finMonth), ct = C.commitTotals(commits, S.scenario), sv = C.savingsTotals(inR(savings, C.monthRange(finMonth)));
+  const rows = C.budgetRows(cats, inc.total, ct, sv), pctTotal = cats.reduce((a, c) => a + (c.percent || 0), 0);
+  const days = new Set(sessions.map(x => x.date)).size, avg = days ? C.summarise(sessions, cfg()).profit / days : 0;
+  const sm = C.scenarioSummary(inc.salary, inc.total, ct, S.savingsTargetSen, avg);
+  const cur = C.commitTotals(commits, 'current'), fut = C.commitTotals(commits, 'future');
+  const sc = (c, f) => { const a = C.scenarioSummary(inc.salary, inc.total, c, S.savingsTargetSen, avg), b = C.scenarioSummary(inc.salary, inc.total, f, S.savingsTargetSen, avg); return { a, b }; }, cmp = sc(cur, fut);
+  const row = r => { const sav = r.actual != null, left = r.target - (sav ? r.actual : r.planned);
+    return `<div class="item"><span><b>${esc(r.names)}</b><br><span class="mut">${C.fmtNum(r.percent, 0)}% = ${C.fmtRM(r.target)}</span>
+    ${r.planned ? `<span class="sub">Planned commitments ${C.fmtRM(r.planned)}</span>` : ''}${sav ? `<span class="sub">Saved this month ${C.fmtRM(r.actual)}</span>` : ''}</span>
+    <span class="r">${sav ? (left > 0 ? `<b>${C.fmtRM(left)} to go</b>` : '<b>Target met</b>') : left >= 0 ? `<b>${C.fmtRM(left)} left</b>` : `<b class="neg">${C.fmtRM(-left)} over</b>`}</span></div>`; };
+  const cmt = c => `<button class="item" data-act="editcommit" data-id="${c.id}"><span><b>${esc(c.name)}</b><br><span class="mut">${C.KINDS[c.bucket]}${c.active === false ? ', paused' : ''}</span></span><span class="r"><b>${C.fmtRM(c.amount)}</b></span></button>`;
+  const all_ = commits.filter(c => c.scenario === S.scenario);
+  return `<div class="chips">${[['current', 'Current'], ['future', 'Future']].map(([k, l]) => `<button class="chip ${S.scenario === k ? 'on' : ''}" data-act="scen" data-s="${k}">${l} scenario</button>`).join('')}</div>
+  <div class="grid">${tile('Salary', C.fmtRM(inc.salary))}${tile(S.grabMode === 'plan' ? 'GrabCar net (planned)' : 'GrabCar net (actual)', C.fmtRM(inc.grab))}</div>
+  <h2>Budget, total income ${C.fmtRM(inc.total)}</h2>${pctTotal !== 100 ? `<div class="note">Budget percentages add up to ${C.fmtNum(pctTotal, 0)}%, not 100%.</div>` : ''}
+  <div class="list">${rows.map(row).join('')}</div>
+  <button class="btn alt" data-act="editbudget">Edit categories and percentages</button>
+  <h2>${S.scenario === 'future' ? 'Future' : 'Current'} scenario</h2><div class="list">
+  ${line('Total commitments', C.fmtRM(ct.total))}${line('Free after commitments', C.fmtRM(sm.free), sm.free < 0 ? 'neg' : '')}${line('Monthly savings target', C.fmtRM(S.savingsTargetSen))}
+  ${line('Savings shortfall', sm.gap ? C.fmtRM(sm.gap) : 'None', sm.gap ? 'neg' : '')}${line('GrabCar net needed for target', C.fmtRM(sm.needed))}</div>
+  <p class="mut">${sm.needed > 0 && sm.days ? `At your average of ${C.fmtRM(Math.round(avg))} profit per driving day, that is about ${sm.days} driving days a month. ` : ''}Free cash counts only the commitments listed here. Add groceries, utilities and other regular costs as commitments for a realistic picture.</p>
+  <h2>Compare scenarios</h2><div class="list">
+  <div class="item" style="min-height:44px"><span>Commitments</span><span class="r"><b>${C.fmtRM(cur.total)} → ${C.fmtRM(fut.total)}</b></span></div>
+  <div class="item" style="min-height:44px"><span>Free after commitments</span><span class="r"><b>${C.fmtRM(cmp.a.free)} → ${C.fmtRM(cmp.b.free)}</b></span></div>
+  <div class="item" style="min-height:44px"><span>GrabCar needed for target</span><span class="r"><b>${C.fmtRM(cmp.a.needed)} → ${C.fmtRM(cmp.b.needed)}</b></span></div></div>
+  <h2>Commitments (${S.scenario})</h2>${all_.length ? `<div class="list">${all_.map(cmt).join('')}</div>` : '<div class="empty">No commitments in this scenario.</div>'}
+  <button class="btn" data-act="addcommit">Add commitment</button>
+  <p class="mut">Housing cashback is never counted as income or savings. Record it in Savings so it stays visible but excluded.</p>`;
+}
+function repSavings() {
+  const r = C.monthRange(finMonth), mo = inR(savings, r), sm = C.savingsTotals(mo), all_ = C.savingsTotals(savings), tgt = S.savingsTargetSen, p = tgt > 0 ? sm.available / tgt * 100 : null;
+  const row = x => `<button class="item" data-act="editsaving" data-id="${x.id}"><span><b>${C.fmtDate(x.date)}</b>${x.sample ? '<span class="tag">SAMPLE</span>' : ''}<br><span class="mut">${C.STYPES[x.type]}${x.notes ? ', ' + esc(x.notes) : ''}</span></span><span class="r"><b class="${x.type === 'withdrawal' ? 'neg' : ''}">${x.type === 'withdrawal' ? '-' : ''}${C.fmtRM(x.amount)}</b></span></button>`;
+  return `<button class="btn" style="margin:0 0 6px" data-act="addsaving">Add savings transaction</button>
+  <div class="grid">${tile('Available savings', C.fmtRM(all_.available), 'all time')}${tile('Saved this month', C.fmtRM(sm.available))}
+  ${tile('Monthly target', C.fmtRM(tgt))}${tile('Progress', p == null ? '–' : C.fmtNum(p, 0) + '%')}
+  ${tile('Emergency fund', C.fmtRM(all_.emergency), 'all time')}${tile('Housing cashback', C.fmtRM(all_.cashbackExcluded), 'excluded from savings')}</div>
+  ${p == null ? '' : `<div class="bar" style="margin-top:12px"><span>${C.fmtRM(sm.available)} of ${C.fmtRM(tgt)}</span><span>${C.fmtNum(p, 0)}%</span><i style="width:${Math.min(100, Math.max(0, p))}%"></i></div>`}
+  <p class="mut">Savings are what you actually set aside: long-term, short-term and emergency contributions less withdrawals. Housing cashback is recorded but never counted as income or savings.</p>
+  <h2>Transactions</h2>${mo.length ? `<div class="list">${mo.sort((a, b) => b.date.localeCompare(a.date)).map(row).join('')}</div>` : '<div class="empty">No savings transactions this month.</div>'}`;
+}
+function openCommit(x) {
+  x = x || { scenario: S.scenario, bucket: 'essential', active: true };
+  sheet(x.id ? 'Edit commitment' : 'New commitment', `<form id="cf2" novalidate>
+    ${fld('name', 'Name', x.name, 'text', 'text', 'full')}${fld('amount', 'Monthly amount (RM)', sen(x.amount))}${selF('scenario', 'Scenario', x.scenario, [['current', 'Current'], ['future', 'Future']])}
+    ${selF('bucket', 'Counts towards', x.bucket, Object.entries(C.KINDS), 'full')}
+    <label class="chk full"><input type="checkbox" name="active" ${x.active !== false ? 'checked' : ''}>Active (untick to pause)</label>
+    <label class="full">Notes<textarea name="notes" rows="2">${esc(x.notes)}</textarea></label>${actions('savecommit', x.id, 'delcommit', 'Save commitment')}</form>`);
+}
+async function saveCommit(id) {
+  const f = $('#cf2').elements, err = m => { $('#err').textContent = m; };
+  const d = { name: f.name.value.trim(), amount: C.toSen(f.amount.value), scenario: f.scenario.value, bucket: f.bucket.value, active: f.active.checked, notes: f.notes.value.trim() };
+  if (!d.name) return err('Enter a name.');
+  if (!(d.amount > 0)) return err('Enter a monthly amount above zero.');
+  if (commits.find(o => o.id !== id && o.scenario === d.scenario && o.name.toLowerCase() === d.name.toLowerCase())) return err('This scenario already has a commitment with that name.');
+  await put('financial_commitments', { ...(id ? commits.find(x => x.id === id) : {}), ...d });
+  await load(); $('#sheet').remove(); render(); toast('Commitment saved');
+}
+function openBudget() {
+  const rows = cats.map(c => ({ ...c })); rows.push({}, {});
+  sheet('Budget framework', `<form id="bf" novalidate><p class="mut full" style="margin:0">Percentages must add up to 100. Clear a name to remove a category. Use the blank rows to add one.</p>
+    ${rows.map((c, i) => `<input type="hidden" name="id${i}" value="${c.id || ''}">${fld('n' + i, 'Category', c.name, 'text', 'text', 'full')}${fld('p' + i, 'Percent', c.percent)}${selF('k' + i, 'Type', c.kind || 'discretionary', Object.entries(C.KINDS))}`).join('')}
+    <input type="hidden" name="count" value="${rows.length}"><div class="prev full" id="tot"></div>${actions('savebudget', null, '', 'Save budget')}</form>`);
+  const tot = () => { const f = $('#bf').elements; let t = 0; for (let i = 0; i < rows.length; i++) if (f['n' + i].value.trim()) t += C.num(f['p' + i].value) || 0; $('#tot').textContent = `Total ${C.fmtNum(t, 1)}% ${Math.abs(t - 100) < 0.01 ? '(OK)' : '(must be 100)'}`; };
+  $('#bf').addEventListener('input', tot); tot();
+}
+async function saveBudget() {
+  const f = $('#bf').elements, err = m => { $('#err').textContent = m; }, n = +f.count.value, keep = [], drop = [];
+  for (let i = 0; i < n; i++) { const name = f['n' + i].value.trim(), id = f['id' + i].value, percent = C.num(f['p' + i].value);
+    if (!name) { if (id) drop.push(id); continue; }
+    if (percent == null || percent < 0 || percent > 100) return err(`Enter a percent from 0 to 100 for “${name}”.`);
+    keep.push({ id: id || undefined, name, percent, kind: f['k' + i].value, order: keep.length }); }
+  if (!keep.length) return err('Keep at least one category.');
+  const t = keep.reduce((a, c) => a + c.percent, 0);
+  if (Math.abs(t - 100) > 0.01) return err(`Percentages add up to ${C.fmtNum(t, 1)}%. They must total 100%.`);
+  for (const id of drop) await del('budget_categories', id);
+  for (const c of keep) await put('budget_categories', { ...(c.id ? cats.find(x => x.id === c.id) : {}), ...c });
+  await load(); $('#sheet').remove(); render(); toast('Budget saved');
+}
+function openSaving(x) {
+  x = x || { date: C.klToday(), type: 'longterm' };
+  sheet(x.id ? 'Edit savings transaction' : 'New savings transaction', `<form id="sf2" novalidate>
+    ${fld('date', 'Date', x.date, 'text', 'date')}${fld('amount', 'Amount (RM)', sen(x.amount))}
+    ${selF('type', 'Type', x.type, Object.entries(C.STYPES), 'full')}
+    ${fld('notes', 'Notes', x.notes, 'text', 'text', 'full')}${actions('savesaving', x.id, 'delsaving', 'Save transaction')}</form>`);
+}
+async function saveSaving(id) {
+  const f = $('#sf2').elements, err = m => { $('#err').textContent = m; };
+  const d = { date: f.date.value, type: f.type.value, amount: C.toSen(f.amount.value), notes: f.notes.value.trim() };
+  if (!d.date) return err('Enter the date.');
+  if (!(d.amount > 0)) return err('Enter an amount above zero.');
+  if (d.type === 'withdrawal' && d.amount > C.savingsTotals(savings.filter(o => o.id !== id)).available) return err('Withdrawal is more than your available savings.');
+  if (savings.find(o => o.id !== id && o.date === d.date && o.type === d.type && o.amount === d.amount)) return err('This looks like a duplicate of an existing transaction.');
+  await put('savings_transactions', { ...(id ? savings.find(x => x.id === id) : {}), ...d });
+  await load(); $('#sheet').remove(); render(); toast('Savings saved');
+}
+
 /* ---------- backup, sample data ---------- */
 async function exportBackup() {
   const data = await dumpAll(), name = `driveledger-backup-${C.klToday()}.json`;
@@ -368,7 +487,7 @@ async function importBackup(file) {
     if (!confirm(`Replace ALL current data with this backup (${d.grab_sessions.length} sessions, exported ${d.exportedAt?.slice(0, 10)})? This cannot be undone.`)) return;
     await replaceAll(d);
     const st = (await all('application_settings')).find(x => x.id === 'main'); S = { ...DEFAULTS, ...st };
-    applyTheme(); await load(); render(); toast('Backup restored');
+    await seedFinance(); applyTheme(); await load(); render(); toast('Backup restored');
   } catch (e) { alert('Restore failed: ' + e.message); }
 }
 async function loadSample() {
@@ -415,13 +534,14 @@ async function loadSample() {
   await mk('maintenance_logs', { date: C.addDays(t, -120), odo: 40100, category: 'tyres', workshop: 'Sample Tyres', description: 'Four tyres', parts: 48000, labour: 4000, total: 52000 });
   await mk('maintenance_logs', { date: C.addDays(t, -5), odo: odo - 400, category: 'brake_pads', workshop: 'Sample Auto', description: 'Front pads', parts: 14000, labour: 6000, total: 20000 });
   await mk('maintenance_logs', { date: C.addDays(t, -100), odo: 41800, category: 'insurance', workshop: 'Sample Insurer', description: 'Annual policy', total: 118000, nextDate: C.addDays(t, 265) });
+  for (const [d, ty, am] of [[-3, 'longterm', 30000], [-3, 'shortterm', 10000], [-2, 'emergency', 5000], [-35, 'longterm', 40000], [-10, 'cashback', 150000]]) await mk('savings_transactions', { date: C.addDays(t, d), type: ty, amount: am });
   await load(); render(); toast('Sample data loaded');
 }
 
 /* ---------- events ---------- */
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
-  const a = b.dataset.act; if (a === 'nav' || a === 'saveset' || a === 'savesession' || a === 'savetrip' || a === 'savefuel' || a === 'savemaint' || a === 'savewallet') e.preventDefault();
+  const a = b.dataset.act; if (a === 'nav' || a === 'saveset' || a === 'savesession' || a === 'savetrip' || a === 'savefuel' || a === 'savemaint' || a === 'savewallet' || a === 'savecommit' || a === 'savebudget' || a === 'savesaving') e.preventDefault();
   if (a === 'nav') { view = b.dataset.v; render(); }
   else if (a === 'filter') { filter.key = b.dataset.k; render(); }
   else if (a === 'add') openForm();
@@ -430,6 +550,17 @@ document.addEventListener('click', async e => {
   else if (a === 'addtrip') openTrip();
   else if (a === 'addfuel') openFuel();
   else if (a === 'addmaint') openMaint();
+  else if (a === 'mprev' || a === 'mnext') { finMonth = C.shiftMonth(finMonth, a === 'mprev' ? -1 : 1); render(); }
+  else if (a === 'scen') { S.scenario = b.dataset.s; await put('application_settings', S); render(); }
+  else if (a === 'addcommit') openCommit();
+  else if (a === 'editcommit') openCommit(commits.find(x => x.id === b.dataset.id));
+  else if (a === 'savecommit') saveCommit(b.dataset.id || null);
+  else if (a === 'editbudget') openBudget();
+  else if (a === 'savebudget') saveBudget();
+  else if (a === 'addsaving') openSaving();
+  else if (a === 'editsaving') openSaving(savings.find(x => x.id === b.dataset.id));
+  else if (a === 'savesaving') saveSaving(b.dataset.id || null);
+  else if (a === 'delcommit' || a === 'delsaving') { if (confirm('Delete this record? This cannot be undone.')) { await del(a === 'delcommit' ? 'financial_commitments' : 'savings_transactions', b.dataset.id); await load(); $('#sheet').remove(); render(); toast('Deleted'); } }
   else if (a === 'editmaint') openMaint(maint.find(x => x.id === b.dataset.id));
   else if (a === 'addwallet') openWallet();
   else if (a === 'editwallet') openWallet(wallet.find(x => x.id === b.dataset.id));
@@ -448,17 +579,17 @@ document.addEventListener('click', async e => {
   else if (a === 'saveset') {
     const g = n => $('#setf').elements[n].value, pos = (v, d) => (C.num(v) > 0 ? C.num(v) : d);
     S = { ...S, reserveSenPerKm: Math.max(0, Math.round((C.num(g('reserve')) || 0) * 100)), kmPerL: pos(g('kmPerL'), S.kmPerL), fuelSenPerL: Math.round(pos(g('price'), S.fuelSenPerL / 100) * 100),
-      weekStart: +g('ws'), useMeasured: g('fb') === '1', allocateFixed: g('af') === '1', remindDays: Math.round(pos(g('rd'), 30)), remindKm: Math.round(pos(g('rk'), 500)), theme: g('theme'), backupRemindDays: Math.round(pos(g('remind'), 7)) };
+      weekStart: +g('ws'), useMeasured: g('fb') === '1', allocateFixed: g('af') === '1', remindDays: Math.round(pos(g('rd'), 30)), remindKm: Math.round(pos(g('rk'), 500)), salarySen: Math.round((C.num(g('sal')) || 0) * 100), savingsTargetSen: Math.round((C.num(g('tgt')) || 0) * 100), grabMode: g('gm'), grabPlanSen: Math.round((C.num(g('gp')) || 0) * 100), theme: g('theme'), backupRemindDays: Math.round(pos(g('remind'), 7)) };
     await put('application_settings', S); applyTheme(); render(); toast('Settings saved');
   }
   else if (a === 'export') exportBackup();
   else if (a === 'import') $('#file').click();
   else if (a === 'sample') loadSample();
-  else if (a === 'rmsample') { if (confirm('Remove all sample sessions?')) { for (const [st, arr] of [['grab_sessions', sessions], ['vehicle_trips', trips], ['fuel_logs', fuelLogs], ['maintenance_logs', maint], ['wallet_transactions', wallet]]) for (const x of arr.filter(x => x.sample)) await del(st, x.id); await load(); render(); toast('Sample data removed'); } }
+  else if (a === 'rmsample') { if (confirm('Remove all sample sessions?')) { for (const [st, arr] of [['grab_sessions', sessions], ['vehicle_trips', trips], ['fuel_logs', fuelLogs], ['maintenance_logs', maint], ['wallet_transactions', wallet], ['savings_transactions', savings]]) for (const x of arr.filter(x => x.sample)) await del(st, x.id); await load(); render(); toast('Sample data removed'); } }
   else if (a === 'reset') {
     if (confirm('Erase ALL DriveLedger data on this device? Export a backup first if unsure.') && confirm('Final confirmation: erase everything?')) {
       for (const s of ['grab_sessions', 'vehicle_trips', 'fuel_logs', 'maintenance_logs', 'wallet_transactions', 'financial_commitments', 'budget_categories', 'savings_transactions']) await clear(s);
-      S = { ...DEFAULTS }; await put('application_settings', S); applyTheme(); await load(); render(); toast('All data erased');
+      S = { ...DEFAULTS }; await put('application_settings', S); await seedFinance(); applyTheme(); await load(); render(); toast('All data erased');
     }
   }
 });
