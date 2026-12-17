@@ -164,9 +164,10 @@ function openForm(s) {
     ${f('start', 'Start time', s.start, 'text', 'time')}${f('end', 'End time', s.end, 'text', 'time')}
     ${f('odoStart', 'Start odometer (km)', s.odoStart)}${f('odoEnd', 'End odometer (km)', s.odoEnd)}
     ${f('onlineHours', 'Online hours (blank = from times)', s.onlineHours)}${f('trips', 'Completed trips', s.trips, 'numeric')}
-    ${f('cashless', 'GrabPay earnings (RM)', sen(s.cashless))}${f('cash', 'Cash fares collected (RM)', sen(s.cash))}
-    ${f('incentives', 'Incentives (RM)', sen(s.incentives))}${f('tips', 'Tips (RM)', sen(s.tips))}
-    ${f('fee', 'Platform fee (RM)', sen(s.fee))}<label class="chk" style="align-self:end;min-height:46px"><input type="checkbox" name="feeIncluded" ${s.feeIncluded ? 'checked' : ''}>Earnings already net of fees</label>
+    ${f('cashless', 'Wallet net earnings (RM)', sen(s.cashless))}${f('cash', 'Cash fares collected (RM)', sen(s.cash))}
+    <p class="mut full" style="margin:0">Wallet net is the day's earnings in your Grab wallet, after Grab's commission. Cash is entered separately. Enter incentives and tips only if they are not already inside that wallet figure.</p>
+    ${f('incentives', 'Incentives (RM, if not in wallet net)', sen(s.incentives))}${f('tips', 'Tips (RM, if not in wallet net)', sen(s.tips))}
+    ${f('fee', 'Extra fee not yet deducted (RM)', sen(s.fee))}<label class="chk" style="align-self:end;min-height:46px"><input type="checkbox" name="feeIncluded" ${s.feeIncluded ? 'checked' : ''}>Earnings already net of fees</label>
     ${f('tolls', 'Unreimbursed tolls (RM)', sen(s.tolls))}${f('parking', 'Parking (RM)', sen(s.parking))}
     ${f('otherExp', 'Other expenses (RM)', sen(s.otherExp), 'decimal', 'text', 'full')}
     <label class="full">Notes<textarea name="notes" rows="2">${esc(s.notes)}</textarea></label>
@@ -300,8 +301,8 @@ function repWallet() {
   const co = txs.filter(t => t.type === 'cashout' && t.status !== 'pending'), cashed = sumBy(co, 'amount'), recv = co.reduce((a, t) => a + (t.received ?? t.amount), 0);
   const chk = wallet.filter(t => t.type === 'balance_check').sort((a, b) => b.date.localeCompare(a.date))[0], chkDiff = chk ? chk.amount - C.walletExpected(sessions, wallet, chk.date) : null;
   const legacy = wallet.filter(t => C.LEGACY_W.includes(t.type)).length;
-  const wrow = w => `<div class="item"><span><b>Week of ${C.fmtDate(w.week)}</b><br><span class="mut">Cash ${C.fmtRM(w.cash)} (in hand), GrabPay ${C.fmtRM(w.grabpay)}</span>
-    <span class="sub">Into wallet ${C.fmtRM(w.credits)} (GrabPay, incentives, tips)</span>
+  const wrow = w => `<div class="item"><span><b>Week of ${C.fmtDate(w.week)}</b><br><span class="mut">Cash ${C.fmtRM(w.cash)} (in hand), wallet net ${C.fmtRM(w.grabpay)}</span>
+    <span class="sub">Into wallet ${C.fmtRM(w.credits)} (wallet net, incentives, tips)</span>
     <span class="sub">Out of wallet: deductions ${C.fmtRM(w.deductions)}, cash-outs ${C.fmtRM(w.cashout)}${w.pending ? ', pending ' + C.fmtRM(w.pending) : ''}</span>
     <span class="sub">Expected balance ${C.fmtRM(w.closing)}${w.check ? `, app showed ${C.fmtRM(w.check.actual)}` : ''}</span>
     ${w.feeWarn ? '<span class="sub neg">Session fees and wallet deductions both exist. Check they are not the same charge.</span>' : ''}</span>
@@ -309,9 +310,9 @@ function repWallet() {
   const trow = t => `<button class="item" data-act="editwallet" data-id="${t.id}"><span><b>${C.fmtDate(t.date)}</b>${t.sample ? '<span class="tag">SAMPLE</span>' : ''}<br><span class="mut">${C.WTYPES[t.type]}${t.status === 'pending' ? ', pending' : ''}</span></span><span class="r"><b>${C.fmtRM(t.amount)}</b>${t.type === 'cashout' && t.status !== 'pending' && t.received != null && t.received !== t.amount ? `<span class="sub">received ${C.fmtRM(t.received)}</span>` : ''}</span></button>`;
   return `<button class="btn" style="margin:0 0 4px" data-act="addwallet">Add wallet entry</button>
   <h2>How you were paid</h2>
-  <div class="grid">${tile('Cash fares', C.fmtRM(cash), `${share(cash)}, collected by you`)}${tile('GrabPay fares', C.fmtRM(pay), `${share(pay)}, into wallet`)}
-  ${tile('Incentives', C.fmtRM(sumBy(ss, 'incentives')), 'into wallet')}${tile('Tips', C.fmtRM(sumBy(ss, 'tips')), 'into wallet')}</div>
-  <p class="mut">GrabPay fares, incentives and tips go into your Grab wallet automatically, so DriveLedger takes them from your sessions and you never enter them twice. Cash fares are paid to you directly and never enter the wallet. If Grab deducts commission or fees from your wallet, record it as a deduction so your profit stays accurate. Cash-outs only move money you already earned.</p>
+  <div class="grid">${tile('Cash collected', C.fmtRM(cash), 'paid to you, not in wallet')}${tile('Wallet net earnings', C.fmtRM(pay), 'after Grab commission')}
+  ${tile('Incentives', C.fmtRM(sumBy(ss, 'incentives')), 'entered separately')}${tile('Tips', C.fmtRM(sumBy(ss, 'tips')), 'entered separately')}</div>
+  <p class="mut">Your end-of-day wallet figure is your net earnings, after Grab's commission. Enter it on each session as wallet net, and enter cash collected separately. Cash never enters the wallet. Because commission is already taken off, do not enter it again here. Cash-outs only move money you already earned.</p>
   <h2>Grab wallet</h2>
   <div class="grid">${tile('Expected balance', C.fmtRM(bal.balance), 'from sessions and entries')}${tile('Pending cash-outs', C.fmtRM(bal.pending))}
   ${tile('Cashed out (period)', C.fmtRM(cashed))}${tile('Cash-out fees (period)', C.fmtRM(cashed - recv))}
@@ -348,7 +349,7 @@ async function saveMaint(id) {
   await put('maintenance_logs', { ...(id ? maint.find(x => x.id === id) : {}), ...d });
   await load(); $('#sheet').remove(); render(); toast('Maintenance saved');
 }
-const WHINT = { cashout: 'Cash-out to bank (transfer, not income)', deduction: 'Commission or fee deducted (reduces profit)', cashback: 'Cashback (adds to profit)', opening: 'Opening wallet balance', balance_check: 'Balance check (what the Grab app shows)' };
+const WHINT = { cashout: 'Cash-out to bank (transfer, not income)', deduction: 'Other charge not already in your daily net (reduces profit)', cashback: 'Cashback (adds to profit)', opening: 'Opening wallet balance', balance_check: 'Balance check (what the Grab app shows)' };
 function openWallet(x) {
   x = x || { date: C.klToday(), type: 'cashout', status: 'completed' };
   const opts = Object.entries(WHINT); if (!WHINT[x.type]) opts.push([x.type, C.WTYPES[x.type]]);
@@ -356,7 +357,7 @@ function openWallet(x) {
     ${fld('date', 'Date', x.date, 'text', 'date')}${selF('status', 'Status', x.status, [['completed', 'Completed'], ['pending', 'Pending (cash-out only)']])}
     ${selF('type', 'Type', x.type, opts, 'full')}
     ${fld('amount', 'Amount (RM)', x.id || x.amount ? sen(x.amount) || (x.amount === 0 ? '0' : '') : '')}${fld('received', 'Amount received (cash-outs)', sen(x.received))}
-    <p class="mut full" style="margin:0">GrabPay fares, incentives and tips are added to your wallet automatically from your sessions. Only enter what changes it outside sessions.</p>
+    <p class="mut full" style="margin:0">Your sessions already add your wallet net to the wallet. Only enter what changes it outside sessions.</p>
     <label class="full">Notes<textarea name="notes" rows="2">${esc(x.notes)}</textarea></label>${actions('savewallet', x.id, 'delwallet', 'Save entry')}</form>`);
 }
 async function saveWallet(id) {
@@ -534,7 +535,7 @@ async function loadSample() {
   const keys = Object.keys(wk).sort(); let n = 0;
   for (const w of keys) {
     const o = wk[w], d = C.addDays(w, 6) > t ? t : C.addDays(w, 6), last = ++n === keys.length, co = Math.round(o.inn * 0.9);
-    await add({ date: d, type: 'deduction', amount: Math.round(o.c * 0.1), notes: 'Sample commission on cash jobs' });
+    await add({ date: d, type: 'deduction', amount: Math.round(o.c * 0.02), notes: 'Sample extra charge' });
     await add({ date: d, type: 'cashout', amount: co, received: last ? null : co - 100, status: last ? 'pending' : 'completed' });
     if (n === 2) await add({ date: d, type: 'balance_check', amount: C.walletExpected(sessions, made, d) - 1250, notes: 'Sample: app balance is RM12.50 lower' });
   }

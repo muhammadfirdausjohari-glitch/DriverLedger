@@ -133,7 +133,7 @@ export function fuelByMonth(logs) {
 /* ---------- Phase 3: maintenance, wallet, profitability views ---------- */
 export const MAINT = { engine_oil: 'Engine oil', oil_filter: 'Oil filter', air_filter: 'Air filter', transmission: 'Transmission fluid', tyres: 'Tyres', brake_pads: 'Brake pads', battery: 'Battery', alignment: 'Wheel alignment and balancing', service: 'Scheduled servicing', repair: 'Unexpected repair', insurance: 'Insurance', road_tax: 'Road tax', other: 'Other vehicle expense' };
 export const FIXED_CATS = ['insurance', 'road_tax']; // fixed costs, kept apart from wear-and-tear
-export const WTYPES = { cashout: 'Cash-out to bank', deduction: 'Commission or fee deducted', cashback: 'Cashback', opening: 'Opening balance', balance_check: 'Balance check', wallet_earning: 'Earning (no longer used)', incentive: 'Incentive (no longer used)', cash_fare: 'Cash fare (no longer used)' };
+export const WTYPES = { cashout: 'Cash-out to bank', deduction: 'Other charge deducted', cashback: 'Cashback', opening: 'Opening balance', balance_check: 'Balance check', wallet_earning: 'Earning (no longer used)', incentive: 'Incentive (no longer used)', cash_fare: 'Cash fare (no longer used)' };
 export const LEGACY_W = ['wallet_earning', 'incentive', 'cash_fare']; // older entries, ignored: credits now come from sessions
 const sumK = (a, k) => a.reduce((x, y) => x + (y[k] || 0), 0);
 export function maintTotals(logs) {
