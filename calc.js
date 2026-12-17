@@ -15,7 +15,7 @@ export function minutesBetween(start, end) {
   return m;
 }
 
-export function fuelSenPerKm(set) { return set.kmPerL > 0 ? set.fuelSenPerL / set.kmPerL : 0; }
+export function fuelSenPerKm(set) { return set.fuelSenPerKmOverride ?? (set.kmPerL > 0 ? set.fuelSenPerL / set.kmPerL : 0); }
 
 export function sessionCalc(s, set) {
   const distance = Math.max(0, (s.odoEnd ?? 0) - (s.odoStart ?? 0));
@@ -57,10 +57,75 @@ const iso = d => d.toISOString().slice(0, 10);
 export const addDays = (s, n) => { const d = D(s); d.setUTCDate(d.getUTCDate() + n); return iso(d); };
 export function rangeFor(key, today, weekStart = 1, custom = {}) {
   const d = D(today), y = d.getUTCFullYear(), m = d.getUTCMonth();
+  if (key === 'all') return ['0000-01-01', '9999-12-31'];
   if (key === 'today') return [today, today];
   if (key === 'week') { const back = (d.getUTCDay() - weekStart + 7) % 7; return [addDays(today, -back), today]; }
   if (key === 'month') return [iso(new Date(Date.UTC(y, m, 1))), today];
   if (key === 'lastMonth') return [iso(new Date(Date.UTC(y, m - 1, 1))), iso(new Date(Date.UTC(y, m, 0)))];
   if (key === 'year') return [`${y}-01-01`, today];
   return [custom.from || '0000-01-01', custom.to || '9999-12-31'];
+}
+
+/* ---------- Phase 2: shared mileage ---------- */
+export const PURPOSES = { grabcar: 'GrabCar', partner_commute: "Partner's commute", personal: 'Personal use', household: 'Household errands', long_distance: 'Long-distance', other: 'Other' };
+export function usageRecords(sessions, trips) {
+  const m = (x, kind, purpose, label) => ({ id: x.id, kind, purpose, date: x.date, odoStart: x.odoStart, odoEnd: x.odoEnd, km: Math.max(0, x.odoEnd - x.odoStart), label, driver: x.driver, sample: x.sample });
+  return [...sessions.map(s => m(s, 'session', 'grabcar', s.area || 'GrabCar session')), ...trips.map(t => m(t, 'trip', t.purpose, t.description || PURPOSES[t.purpose]))];
+}
+export function mileageByCategory(recs) {
+  const t = { total: 0 }; for (const k in PURPOSES) t[k] = 0;
+  for (const r of recs) { t[r.purpose] = (t[r.purpose] || 0) + r.km; t.total += r.km; }
+  return t;
+}
+// Overlapping odometer ranges and unrecorded gaps, across all records.
+export function mileageIssues(recs) {
+  const L = [...recs].sort((a, b) => a.odoStart - b.odoStart || a.odoEnd - b.odoEnd), overlaps = [], gaps = [];
+  let prev = null;
+  for (const r of L) {
+    if (prev) {
+      if (r.odoStart < prev.odoEnd) overlaps.push([prev, r]);
+      else if (r.odoStart > prev.odoEnd) gaps.push({ from: prev.odoEnd, to: r.odoStart, km: r.odoStart - prev.odoEnd, after: prev, before: r });
+    }
+    if (!prev || r.odoEnd > prev.odoEnd) prev = r;
+  }
+  return { overlaps, gaps };
+}
+
+/* ---------- Phase 2: fuel ---------- */
+// Full-tank-to-full-tank method. Litres from partial refills between two full fills
+// are added to the interval ending at the next full fill. Fills before the first
+// full fill cannot be measured and are ignored.
+export function fuelIntervals(logs) {
+  const L = [...logs].sort((a, b) => a.odo - b.odo), out = [];
+  let base = null, litres = 0, cost = 0;
+  for (const f of L) {
+    if (!base) { if (f.fullTank) base = f; continue; }
+    litres += f.litres; cost += f.amount;
+    if (f.fullTank) {
+      const km = f.odo - base.odo;
+      if (km > 0 && litres > 0) out.push({ fromOdo: base.odo, toOdo: f.odo, date: f.date, km, litres, cost, kmPerL: km / litres, lPer100: litres / km * 100, costPerKm: cost / km });
+      base = f; litres = 0; cost = 0;
+    }
+  }
+  return { intervals: out, pendingLitres: litres, pendingCost: cost };
+}
+// Measured rate from the most recent n intervals (needs at least 2 full fills).
+export function fuelRate(logs, n = 5) {
+  const use = fuelIntervals(logs).intervals.slice(-n);
+  if (!use.length) return { measured: false, n: 0 };
+  const km = use.reduce((a, x) => a + x.km, 0), l = use.reduce((a, x) => a + x.litres, 0), c = use.reduce((a, x) => a + x.cost, 0);
+  return { measured: true, n: use.length, km, kmPerL: km / l, lPer100: l / km * 100, senPerKm: c / km };
+}
+const dayDiff = (a, b) => (new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5;
+export function fuelStats(logs) {
+  const L = [...logs].sort((a, b) => a.odo - b.odo);
+  const amount = L.reduce((a, f) => a + f.amount, 0), litres = L.reduce((a, f) => a + f.litres, 0);
+  let days = 0, km = 0;
+  for (let i = 1; i < L.length; i++) { days += dayDiff(L[i - 1].date, L[i].date); km += L[i].odo - L[i - 1].odo; }
+  const gaps = L.length - 1;
+  return { n: L.length, amount, litres, avgDays: gaps > 0 ? days / gaps : null, avgKm: gaps > 0 ? km / gaps : null };
+}
+export function fuelByMonth(logs) {
+  const m = {}; for (const f of logs) m[f.date.slice(0, 7)] = (m[f.date.slice(0, 7)] || 0) + f.amount;
+  return Object.entries(m).sort((a, b) => b[0].localeCompare(a[0]));
 }
