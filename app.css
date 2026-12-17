@@ -40,3 +40,7 @@ label.chk{display:flex;align-items:center;gap:10px;color:var(--ink)}label.chk in
 .bar i{position:absolute;left:0;bottom:0;height:3px;background:var(--acc)}
 .sub{font-size:12px;color:var(--mut);display:block;margin-top:2px}
 .mnav{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px}.mnav b{font-size:17px}.mnav .chip{min-width:48px}
+.irow{display:flex;align-items:stretch;border-bottom:1px solid var(--line)}
+.irow .main{flex:1;display:flex;justify-content:space-between;gap:12px;align-items:center;text-align:left;border:0;background:none;color:inherit;font:inherit;padding:12px 8px 12px 14px;min-height:48px}
+.irow .x{width:52px;border:0;border-left:1px solid var(--line);background:none;color:var(--mut);font-size:16px}
+.item.add{justify-content:center;align-items:center;color:var(--acc);font-weight:700;min-height:48px}

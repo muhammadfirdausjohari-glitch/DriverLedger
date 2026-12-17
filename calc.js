@@ -133,7 +133,8 @@ export function fuelByMonth(logs) {
 /* ---------- Phase 3: maintenance, wallet, profitability views ---------- */
 export const MAINT = { engine_oil: 'Engine oil', oil_filter: 'Oil filter', air_filter: 'Air filter', transmission: 'Transmission fluid', tyres: 'Tyres', brake_pads: 'Brake pads', battery: 'Battery', alignment: 'Wheel alignment and balancing', service: 'Scheduled servicing', repair: 'Unexpected repair', insurance: 'Insurance', road_tax: 'Road tax', other: 'Other vehicle expense' };
 export const FIXED_CATS = ['insurance', 'road_tax']; // fixed costs, kept apart from wear-and-tear
-export const WTYPES = { wallet_earning: 'Wallet earning', incentive: 'Incentive', cash_fare: 'Cash fare', cashback: 'Cashback', deduction: 'Wallet deduction', cashout: 'Cash-out' };
+export const WTYPES = { cashout: 'Cash-out to bank', deduction: 'Commission or fee deducted', cashback: 'Cashback', opening: 'Opening balance', balance_check: 'Balance check', wallet_earning: 'Earning (no longer used)', incentive: 'Incentive (no longer used)', cash_fare: 'Cash fare (no longer used)' };
+export const LEGACY_W = ['wallet_earning', 'incentive', 'cash_fare']; // older entries, ignored: credits now come from sessions
 const sumK = (a, k) => a.reduce((x, y) => x + (y[k] || 0), 0);
 export function maintTotals(logs) {
   let wear = 0, fixed = 0;
@@ -175,29 +176,36 @@ export function reminders(logs, today, odo, days = 30, km = 500) {
   return out.sort((a, b) => rank[b.status] - rank[a.status]);
 }
 export const weekStartOf = (date, ws = 1) => addDays(date, -((D(date).getUTCDay() - ws + 7) % 7));
-export function walletBalance(w) {
-  let credits = 0, deduct = 0, out = 0, pending = 0;
-  for (const t of w) {
+// GrabPay fares, incentives and tips reach the wallet automatically, so they come from sessions.
+// Cash fares are paid straight to the driver and never enter the wallet. Wallet entries only record
+// what changes the wallet outside sessions: opening balance, cashback, deductions and cash-outs.
+export function walletExpected(sessions, wallet, upTo = '9999-12-31') {
+  let b = 0;
+  for (const s of sessions) if (s.date <= upTo) b += (s.cashless || 0) + (s.incentives || 0) + (s.tips || 0);
+  for (const t of wallet) {
+    if (t.date > upTo) continue;
     const a = t.amount || 0;
-    if (['wallet_earning', 'incentive', 'cashback'].includes(t.type)) credits += a;
-    else if (t.type === 'deduction') deduct += a;
-    else if (t.type === 'cashout') { out += a; if (t.status === 'pending') pending += a; }
+    if (t.type === 'opening' || t.type === 'cashback') b += a; else if (t.type === 'deduction' || t.type === 'cashout') b -= a;
   }
-  return { balance: credits - deduct - out, pending };
+  return b;
 }
-// Weekly reconciliation: wallet credits you recorded vs the wallet-bound income in your sessions.
+export function walletBalance(sessions, wallet) {
+  return { balance: walletExpected(sessions, wallet), pending: wallet.filter(t => t.type === 'cashout' && t.status === 'pending').reduce((a, t) => a + (t.amount || 0), 0) };
+}
 export function walletWeekly(sessions, wallet, ws = 1) {
-  const W = {}, g = d => (W[weekStartOf(d, ws)] ??= { week: weekStartOf(d, ws), sessionIncome: 0, sessionFees: 0, credits: 0, cashback: 0, deductions: 0, cashout: 0, received: 0, pending: 0 });
-  for (const s of sessions) { const w = g(s.date); w.sessionIncome += (s.cashless || 0) + (s.incentives || 0) + (s.tips || 0); if (!s.feeIncluded) w.sessionFees += s.fee || 0; }
+  const W = {}, g = d => (W[weekStartOf(d, ws)] ??= { week: weekStartOf(d, ws), cash: 0, grabpay: 0, incentives: 0, tips: 0, sessionFees: 0, cashback: 0, deductions: 0, cashout: 0, received: 0, pending: 0, check: null });
+  for (const s of sessions) { const w = g(s.date); w.cash += s.cash || 0; w.grabpay += s.cashless || 0; w.incentives += s.incentives || 0; w.tips += s.tips || 0; if (!s.feeIncluded) w.sessionFees += s.fee || 0; }
   for (const t of wallet) {
     const w = g(t.date), a = t.amount || 0;
-    if (t.type === 'wallet_earning' || t.type === 'incentive') w.credits += a;
-    else if (t.type === 'cashback') w.cashback += a;
-    else if (t.type === 'deduction') w.deductions += a;
+    if (t.type === 'cashback') w.cashback += a; else if (t.type === 'deduction') w.deductions += a;
     else if (t.type === 'cashout') { if (t.status === 'pending') w.pending += a; else { w.cashout += a; w.received += t.received ?? a; } }
+    else if (t.type === 'balance_check' && (!w.check || t.date >= w.check.date)) w.check = { date: t.date, actual: a };
   }
-  return Object.values(W).map(w => { const diff = w.credits - w.sessionIncome, tracked = w.credits || w.cashout || w.deductions || w.pending || w.cashback;
-    return { ...w, diff, status: !tracked ? 'none' : Math.abs(diff) > 100 ? 'diff' : 'ok', feeWarn: w.sessionFees > 0 && w.deductions > 0 }; }).sort((a, b) => b.week.localeCompare(a.week));
+  return Object.values(W).map(w => {
+    const credits = w.grabpay + w.incentives + w.tips, closing = walletExpected(sessions, wallet, addDays(w.week, 6));
+    const diff = w.check ? w.check.actual - walletExpected(sessions, wallet, w.check.date) : null;
+    return { ...w, credits, closing, diff, status: diff == null ? 'none' : Math.abs(diff) > 100 ? 'diff' : 'ok', feeWarn: w.sessionFees > 0 && w.deductions > 0 };
+  }).sort((a, b) => b.week.localeCompare(a.week));
 }
 
 /* ---------- Phase 4: personal finance ---------- */
@@ -228,4 +236,16 @@ export function budgetRows(cats, income, ct, sv) {
 export function scenarioSummary(salary, income, ct, target, avgPerDay) {
   const free = income - ct.total, needed = Math.max(0, target + ct.total - salary);
   return { free, gap: Math.max(0, target - free), needed, days: avgPerDay > 0 ? Math.ceil(needed / avgPerDay) : null };
+}
+
+export const catOf = (c, cats) => cats.find(x => x.id === c.catId) || cats.find(x => x.kind === c.bucket) || null;
+// One card per budget category, holding its own items for the chosen scenario.
+export function budgetCards(cats, commits, scenario, income, sv) {
+  const seen = new Set();
+  return cats.map(cat => {
+    const items = commits.filter(c => c.scenario === scenario && catOf(c, cats)?.id === cat.id).sort((a, b) => (b.amount || 0) - (a.amount || 0));
+    const first = !seen.has(cat.kind); seen.add(cat.kind);
+    return { cat, items, target: Math.round(Math.max(0, income) * (cat.percent || 0) / 100), planned: items.filter(c => c.active !== false).reduce((a, c) => a + (c.amount || 0), 0),
+      actual: !first ? null : cat.kind === 'longterm' ? sv.longterm : cat.kind === 'shortterm' ? sv.shortterm + sv.emergency : null };
+  });
 }
