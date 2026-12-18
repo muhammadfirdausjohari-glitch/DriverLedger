@@ -21,7 +21,7 @@ export function sessionCalc(s, set) {
   const distance = Math.max(0, (s.odoEnd ?? 0) - (s.odoStart ?? 0));
   const minutes = minutesBetween(s.start, s.end);
   const hours = s.onlineHours != null ? s.onlineHours : (minutes != null ? minutes / 60 : 0);
-  const gross = (s.cash || 0) + (s.cashless || 0) + (s.incentives || 0) + (s.tips || 0);
+  const gross = (s.cash || 0) + (s.cashless || 0) + (s.incentives || 0) + (s.tips || 0) + (s.cashback || 0);
   const feeDeducted = s.feeIncluded ? 0 : (s.fee || 0);
   const direct = (s.tolls || 0) + (s.parking || 0) + (s.otherExp || 0);
   const netBefore = gross - feeDeducted - direct;
@@ -181,7 +181,7 @@ export const weekStartOf = (date, ws = 1) => addDays(date, -((D(date).getUTCDay(
 // what changes the wallet outside sessions: opening balance, cashback, deductions and cash-outs.
 export function walletExpected(sessions, wallet, upTo = '9999-12-31') {
   let b = 0;
-  for (const s of sessions) if (s.date <= upTo) b += (s.cashless || 0) + (s.incentives || 0) + (s.tips || 0);
+  for (const s of sessions) if (s.date <= upTo) b += (s.cashless || 0) + (s.incentives || 0) + (s.tips || 0) + (s.cashback || 0);
   for (const t of wallet) {
     if (t.date > upTo) continue;
     const a = t.amount || 0;
@@ -193,8 +193,8 @@ export function walletBalance(sessions, wallet) {
   return { balance: walletExpected(sessions, wallet), pending: wallet.filter(t => t.type === 'cashout' && t.status === 'pending').reduce((a, t) => a + (t.amount || 0), 0) };
 }
 export function walletWeekly(sessions, wallet, ws = 1) {
-  const W = {}, g = d => (W[weekStartOf(d, ws)] ??= { week: weekStartOf(d, ws), cash: 0, grabpay: 0, incentives: 0, tips: 0, sessionFees: 0, cashback: 0, deductions: 0, cashout: 0, received: 0, pending: 0, check: null });
-  for (const s of sessions) { const w = g(s.date); w.cash += s.cash || 0; w.grabpay += s.cashless || 0; w.incentives += s.incentives || 0; w.tips += s.tips || 0; if (!s.feeIncluded) w.sessionFees += s.fee || 0; }
+  const W = {}, g = d => (W[weekStartOf(d, ws)] ??= { week: weekStartOf(d, ws), cash: 0, grabpay: 0, incentives: 0, tips: 0, cashbackS: 0, sessionFees: 0, cashback: 0, deductions: 0, cashout: 0, received: 0, pending: 0, check: null });
+  for (const s of sessions) { const w = g(s.date); w.cash += s.cash || 0; w.grabpay += s.cashless || 0; w.incentives += s.incentives || 0; w.tips += s.tips || 0; w.cashbackS += s.cashback || 0; if (!s.feeIncluded) w.sessionFees += s.fee || 0; }
   for (const t of wallet) {
     const w = g(t.date), a = t.amount || 0;
     if (t.type === 'cashback') w.cashback += a; else if (t.type === 'deduction') w.deductions += a;
@@ -202,7 +202,7 @@ export function walletWeekly(sessions, wallet, ws = 1) {
     else if (t.type === 'balance_check' && (!w.check || t.date >= w.check.date)) w.check = { date: t.date, actual: a };
   }
   return Object.values(W).map(w => {
-    const credits = w.grabpay + w.incentives + w.tips, closing = walletExpected(sessions, wallet, addDays(w.week, 6));
+    const credits = w.grabpay + w.incentives + w.tips + w.cashbackS, closing = walletExpected(sessions, wallet, addDays(w.week, 6));
     const diff = w.check ? w.check.actual - walletExpected(sessions, wallet, w.check.date) : null;
     return { ...w, credits, closing, diff, status: diff == null ? 'none' : Math.abs(diff) > 100 ? 'diff' : 'ok', feeWarn: w.sessionFees > 0 && w.deductions > 0 };
   }).sort((a, b) => b.week.localeCompare(a.week));
@@ -248,4 +248,40 @@ export function budgetCards(cats, commits, scenario, income, sv) {
     return { cat, items, target: Math.round(Math.max(0, income) * (cat.percent || 0) / 100), planned: items.filter(c => c.active !== false).reduce((a, c) => a + (c.amount || 0), 0),
       actual: !first ? null : cat.kind === 'longterm' ? sv.longterm : cat.kind === 'shortterm' ? sv.shortterm + sv.emergency : null };
   });
+}
+
+/* ---------- Phase 5: float, reports ---------- */
+// Cash counted at end of day includes the driver's own float; cash fares = counted - float.
+export const floatCash = (counted, float) => counted == null ? null : counted - (float || 0);
+export const periodKey = (date, gran, ws = 1) => gran === 'day' ? date : gran === 'week' ? weekStartOf(date, ws) : date.slice(0, 7);
+export function periodSeries(sessions, wallet, set, gran = 'day', ws = 1) {
+  const P = {}, g = k => (P[k] ??= { key: k, list: [], adj: 0 });
+  for (const s of sessions) g(periodKey(s.date, gran, ws)).list.push(s);
+  for (const t of wallet) if (t.type === 'cashback' || t.type === 'deduction') g(periodKey(t.date, gran, ws)).adj += t.type === 'cashback' ? t.amount : -t.amount;
+  return Object.values(P).sort((a, b) => a.key.localeCompare(b.key)).map(p => {
+    const m = summarise(p.list, set), profit = m.profit + p.adj;
+    return { key: p.key, n: m.n, gross: m.gross, profit, km: m.km, hours: m.hours, grossPerHr: m.grossPerHr, grossPerKm: m.grossPerKm, profitPerKm: m.km > 0 ? profit / m.km : null };
+  });
+}
+export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+export function byWeekday(sessions, set) {
+  const out = WEEKDAYS.map(l => ({ label: l, days: new Set(), list: [] }));
+  for (const s of sessions) { const i = (D(s.date).getUTCDay() + 6) % 7; out[i].days.add(s.date); out[i].list.push(s); }
+  return out.map(o => { const m = summarise(o.list, set); return { label: o.label, days: o.days.size, gross: m.gross, profit: m.profit, avgGross: o.days.size ? m.gross / o.days.size : 0, avgProfit: o.days.size ? m.profit / o.days.size : 0 }; });
+}
+export function byArea(sessions, set) {
+  const A = {}; for (const s of sessions) (A[s.area || '(no area)'] ??= []).push(s);
+  return Object.entries(A).map(([area, list]) => { const m = summarise(list, set); return { area, n: m.n, gross: m.gross, profit: m.profit, km: m.km, grossPerKm: m.grossPerKm, grossPerHr: m.grossPerHr }; }).sort((a, b) => b.gross - a.gross);
+}
+export function maintByMonth(logs) {
+  const M = {}; for (const l of logs) { const o = (M[l.date.slice(0, 7)] ??= { key: l.date.slice(0, 7), wear: 0, fixed: 0 }); FIXED_CATS.includes(l.category) ? o.fixed += l.total || 0 : o.wear += l.total || 0; }
+  return Object.values(M).sort((a, b) => a.key.localeCompare(b.key));
+}
+export function savingsByMonth(tx) {
+  const M = {}; for (const x of tx) (M[x.date.slice(0, 7)] ??= []).push(x);
+  return Object.entries(M).sort((a, b) => a[0].localeCompare(b[0])).map(([key, l]) => ({ key, net: savingsTotals(l).available }));
+}
+export function ownershipCost(fuel, maint, totalKm) {
+  const mt = maintTotals(maint), f = fuel.reduce((a, x) => a + (x.amount || 0), 0), total = f + mt.all;
+  return { fuel: f, wear: mt.wear, fixed: mt.fixed, total, perKm: totalKm > 0 ? total / totalKm : null };
 }

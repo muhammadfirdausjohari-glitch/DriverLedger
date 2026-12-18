@@ -1,9 +1,12 @@
-import { openDB, all, put, del, clear, replaceAll, dumpAll, DB_VERSION } from './db.js';
+import { openDB, all, put, del, clear, replaceAll, dumpAll, validateBackup, DB_VERSION } from './db.js';
+import * as G from './charts.js';
+import { toCSV, datasets, reportCols } from './csv.js';
 import * as C from './calc.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const DEFAULTS = { id: 'main', reserveSenPerKm: 8, kmPerL: 20, fuelSenPerL: 205, weekStart: 1, theme: 'auto', lastBackup: null, backupRemindDays: 7, useMeasured: true, allocateFixed: false, remindDays: 30, remindKm: 500, salarySen: 220000, savingsTargetSen: 100000, grabMode: 'actual', grabPlanSen: 0, scenario: 'current' };
+const DEFAULTS = { id: 'main', reserveSenPerKm: 8, kmPerL: 20, fuelSenPerL: 205, weekStart: 1, theme: 'auto', lastBackup: null, backupRemindDays: 7, useMeasured: true, allocateFixed: false, remindDays: 30, remindKm: 500, salarySen: 220000, savingsTargetSen: 100000, grabMode: 'actual', grabPlanSen: 0, scenario: 'current', floatSen: 1000 };
+let formFloat = 0, chart = { gran: 'day', metric: 'profit', area: '', purpose: '' };
 let S = { ...DEFAULTS }, sessions = [], trips = [], fuelLogs = [], maint = [], wallet = [], commits = [], cats = [], savings = [], finMonth = C.klToday().slice(0, 7), repTab = 'profit', view = 'dashboard', filter = { key: 'month', from: '', to: '' };
 
 async function load() {
@@ -27,6 +30,7 @@ function render() {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.v === view));
   const v = { dashboard: vDash, trips: vTrips, fuel: vFuel, reports: vReports, settings: vSet }[view];
   $('#main').innerHTML = v ? v() : vSoon(view);
+  if (view === 'settings') storageInfo();
   window.scrollTo(0, 0);
 }
 const vSoon = v => { const [t, d] = { reports: ['Reports', 'Charts, breakdowns and CSV export arrive in Phase 5.'] }[v]; return `<h1>${t}</h1><div class="empty">${d}</div>`; };
@@ -136,6 +140,7 @@ function vSet() {
   <h2 class="full" style="margin:10px 0 0">Personal finance</h2><label>Net employment salary (RM per month)<input name="sal" inputmode="decimal" value="${S.salarySen / 100}"></label>
   <label>Monthly savings target (RM)<input name="tgt" inputmode="decimal" value="${S.savingsTargetSen / 100}"></label>
   <label>GrabCar income in budget<select name="gm">${sel(S.grabMode, [['actual', 'Actual net profit of the month'], ['plan', 'Planned amount below']])}</select></label><label>Planned GrabCar net (RM per month)<input name="gp" inputmode="decimal" value="${S.grabPlanSen / 100}"></label>
+  <label>Cash float for change (RM, 0 = off)<input name="fl" inputmode="decimal" value="${S.floatSen / 100}"></label>
   <label>Week starts on<select name="ws">${sel(S.weekStart, [[1, 'Monday'], [0, 'Sunday']])}</select></label>
   <label>Appearance<select name="theme">${sel(S.theme, [['auto', 'Match iPhone'], ['light', 'Light'], ['dark', 'Dark']])}</select></label>
   <label>Backup reminder (days)<input name="remind" inputmode="numeric" value="${S.backupRemindDays}"></label>
@@ -143,6 +148,9 @@ function vSet() {
   <h2>Backup and restore</h2>
   <p class="mut">Last backup: ${S.lastBackup ? new Date(S.lastBackup).toLocaleString('en-MY', { timeZone: 'Asia/Kuala_Lumpur' }) : 'never'}. Data lives only on this device. Safari can clear it if you delete website data or reset the phone, so keep backups.</p>
   <button class="btn" data-act="export">Export JSON backup</button><button class="btn alt" data-act="import">Restore from JSON backup</button>
+  <p class="mut" id="pstat"></p><button class="btn alt" data-act="persist">Request persistent storage</button>
+  <h2>Export CSV</h2><p class="mut">One file per module, for Excel, Python, SQL or Power BI. Money is in RM. Filtered report exports are on Reports, Charts.</p>
+  <div class="quick" style="grid-template-columns:1fr 1fr">${[['sessions', 'Sessions'], ['trips', 'Other trips'], ['fuel', 'Fuel'], ['maintenance', 'Maintenance'], ['wallet', 'Wallet'], ['savings', 'Savings'], ['commitments', 'Budget items'], ['categories', 'Budget categories']].map(([k, l]) => `<button class="btn alt" data-act="csv" data-d="${k}">${l}</button>`).join('')}</div>
   <h2>Sample data</h2>
   <button class="btn alt" data-act="sample" ${hasData ? 'disabled style="opacity:.5"' : ''}>Load sample data</button>
   ${hasSample ? '<button class="btn alt" data-act="rmsample">Remove all sample data</button>' : ''}
@@ -156,7 +164,7 @@ const sen = v => v ? v / 100 : '';
 const lastOdo = () => C.usageRecords(sessions, trips).reduce((m, s) => Math.max(m, s.odoEnd || 0), 0) || '';
 const lastOdoAll = () => Math.max(Number(lastOdo()) || 0, ...fuelLogs.map(f => f.odo || 0)) || '';
 function openForm(s) {
-  const isNew = !s; s = s || { date: C.klToday(), odoStart: lastOdo(), feeIncluded: true };
+  const isNew = !s; s = s || { date: C.klToday(), odoStart: lastOdo(), feeIncluded: true }; formFloat = s.floatUsed ?? S.floatSen;
   const f = (n, l, v, mode = 'decimal', type = 'text', cls = '') => `<label class="${cls}">${l}<input name="${n}" type="${type}" inputmode="${mode}" value="${esc(v ?? '')}"></label>`;
   const el = document.createElement('div'); el.id = 'sheet';
   el.innerHTML = `<div class="in"><h1>${isNew ? 'New session' : 'Edit session'}</h1><form id="sf" novalidate>
@@ -164,9 +172,9 @@ function openForm(s) {
     ${f('start', 'Start time', s.start, 'text', 'time')}${f('end', 'End time', s.end, 'text', 'time')}
     ${f('odoStart', 'Start odometer (km)', s.odoStart)}${f('odoEnd', 'End odometer (km)', s.odoEnd)}
     ${f('onlineHours', 'Online hours (blank = from times)', s.onlineHours)}${f('trips', 'Completed trips', s.trips, 'numeric')}
-    ${f('cashless', 'Wallet net earnings (RM)', sen(s.cashless))}${f('cash', 'Cash fares collected (RM)', sen(s.cash))}
-    <p class="mut full" style="margin:0">Wallet net is the day's earnings in your Grab wallet, after Grab's commission. Cash is entered separately. Enter incentives and tips only if they are not already inside that wallet figure.</p>
-    ${f('incentives', 'Incentives (RM, if not in wallet net)', sen(s.incentives))}${f('tips', 'Tips (RM, if not in wallet net)', sen(s.tips))}
+    ${f('cashless', 'Wallet net earnings (RM)', sen(s.cashless))}${formFloat > 0 ? f('cashCounted', `Cash counted at end of day (RM, incl. ${C.fmtRM(formFloat)} float)`, sen(s.cashCounted)) : '<span></span>'}${f('cash', 'Cash fares collected (RM)', sen(s.cash), 'decimal', 'text', 'full')}
+    <p class="mut full" style="margin:0">Wallet net is the day's earnings in your Grab wallet, after commission. Cash is entered separately${formFloat > 0 ? ': count your cash at the end of the day and the app removes your float' : ''}. Cashback for yesterday's jobs is credited today, so enter it on the day it arrives. Enter incentives, tips and cashback only if they are not already inside the wallet figure.</p>
+    ${f('incentives', 'Incentives (RM, if not in wallet net)', sen(s.incentives))}${f('tips', 'Tips (RM, if not in wallet net)', sen(s.tips))}${f('cashback', 'Cashback credited today (RM)', sen(s.cashback), 'decimal', 'text', 'full')}
     ${f('fee', 'Extra fee not yet deducted (RM)', sen(s.fee))}<label class="chk" style="align-self:end;min-height:46px"><input type="checkbox" name="feeIncluded" ${s.feeIncluded ? 'checked' : ''}>Earnings already net of fees</label>
     ${f('tolls', 'Unreimbursed tolls (RM)', sen(s.tolls))}${f('parking', 'Parking (RM)', sen(s.parking))}
     ${f('otherExp', 'Other expenses (RM)', sen(s.otherExp), 'decimal', 'text', 'full')}
@@ -177,14 +185,14 @@ function openForm(s) {
     <button class="btn alt full" type="button" data-act="close">Cancel</button></form></div>`;
   document.body.appendChild(el);
   const upd = () => { const c = C.sessionCalc(readForm(), cfg()); $('#prev').innerHTML = `Distance ${C.fmtNum(c.distance)} km · Duration ${c.minutes == null ? '–' : C.fmtNum(c.minutes / 60)} h<br>Gross ${C.fmtRM(c.gross)} · Net before vehicle ${C.fmtRM(c.netBefore)}<br>Fuel est. ${C.fmtRM(c.fuel)} · Reserve ${C.fmtRM(c.reserve)}<br><b>Profit ${C.fmtRM(c.profit)}</b> · ${perKm(c.grossPerKm)} · ${perHr(c.grossPerHr)}`; };
-  $('#sf').addEventListener('input', upd); upd();
+  $('#sf').addEventListener('input', ev => { if (ev.target.name === 'cashCounted') { const f = $('#sf').elements, v = ev.target.value.trim() === '' ? null : C.toSen(ev.target.value) - formFloat; if (v != null) f.cash.value = v >= 0 ? (v / 100).toFixed(2) : ''; } upd(); }); upd();
 }
 function readForm() {
   const g = n => $('#sf').elements[n];
   return { date: g('date').value, start: g('start').value, end: g('end').value, area: g('area').value.trim(), notes: g('notes').value.trim(),
     odoStart: C.num(g('odoStart').value), odoEnd: C.num(g('odoEnd').value), onlineHours: C.num(g('onlineHours').value), trips: Math.round(C.num(g('trips').value) || 0),
     cashless: C.toSen(g('cashless').value), cash: C.toSen(g('cash').value), incentives: C.toSen(g('incentives').value), tips: C.toSen(g('tips').value),
-    fee: C.toSen(g('fee').value), feeIncluded: g('feeIncluded').checked, tolls: C.toSen(g('tolls').value), parking: C.toSen(g('parking').value), otherExp: C.toSen(g('otherExp').value) };
+    fee: C.toSen(g('fee').value), feeIncluded: g('feeIncluded').checked, cashback: C.toSen(g('cashback').value), cashCounted: g('cashCounted') && g('cashCounted').value.trim() !== '' ? C.toSen(g('cashCounted').value) : null, floatUsed: formFloat, tolls: C.toSen(g('tolls').value), parking: C.toSen(g('parking').value), otherExp: C.toSen(g('otherExp').value) };
 }
 async function saveSession(id) {
   const d = readForm(), err = m => { $('#err').textContent = m; };
@@ -194,6 +202,7 @@ async function saveSession(id) {
   if (!!d.start !== !!d.end) return err('Enter both start and end time, or leave both blank.');
   if (d.onlineHours != null && (d.onlineHours < 0 || d.onlineHours > 24)) return err('Online hours must be between 0 and 24.');
   if (d.trips < 0) return err('Trips cannot be negative.');
+  if (d.cashCounted != null) { if (d.cashCounted < formFloat) return err('Cash counted is less than your float. Check the amount.'); d.cash = C.floatCash(d.cashCounted, formFloat); }
   const clash = C.odoOverlap(C.usageRecords(sessions, trips), { ...d, id });
   if (clash) return err(`Odometer range overlaps the ${clash.kind} on ${C.fmtDate(clash.date)} (${clash.odoStart}–${clash.odoEnd} km). Correct the readings.`);
   const old = id ? sessions.find(s => s.id === id) : {};
@@ -260,8 +269,8 @@ async function saveFuel(id) {
 const line = (l, v, cls = '') => `<div class="item" style="min-height:44px"><span>${l}</span><b class="${cls}">${v}</b></div>`;
 const neg = v => v ? '-' + C.fmtRM(v) : C.fmtRM(0);
 function vReports() {
-  const tabs = [['profit', 'Profitability'], ['maint', 'Maintenance'], ['wallet', 'Wallet'], ['budget', 'Budget'], ['savings', 'Savings']];
-  return `<h1>Reports</h1><div class="chips">${tabs.map(([k, l]) => `<button class="chip ${repTab === k ? 'on' : ''}" data-act="reptab" data-t="${k}">${l}</button>`).join('')}</div>${['budget', 'savings'].includes(repTab) ? monthBar() : filterBar()}` + ({ profit: repProfit, maint: repMaint, wallet: repWallet, budget: repBudget, savings: repSavings }[repTab])();
+  const tabs = [['profit', 'Profitability'], ['charts', 'Charts'], ['maint', 'Maintenance'], ['wallet', 'Wallet'], ['budget', 'Budget'], ['savings', 'Savings']];
+  return `<h1>Reports</h1><div class="chips">${tabs.map(([k, l]) => `<button class="chip ${repTab === k ? 'on' : ''}" data-act="reptab" data-t="${k}">${l}</button>`).join('')}</div>${['budget', 'savings'].includes(repTab) ? monthBar() : filterBar()}` + ({ profit: repProfit, charts: vCharts, maint: repMaint, wallet: repWallet, budget: repBudget, savings: repSavings }[repTab])();
 }
 function repProfit() {
   const r = range(), cf = cfg(), ss = inR(sessions, r), m = C.summarise(ss, cf), w = inR(wallet, r), adj = C.walletAdjust(w);
@@ -302,7 +311,7 @@ function repWallet() {
   const chk = wallet.filter(t => t.type === 'balance_check').sort((a, b) => b.date.localeCompare(a.date))[0], chkDiff = chk ? chk.amount - C.walletExpected(sessions, wallet, chk.date) : null;
   const legacy = wallet.filter(t => C.LEGACY_W.includes(t.type)).length;
   const wrow = w => `<div class="item"><span><b>Week of ${C.fmtDate(w.week)}</b><br><span class="mut">Cash ${C.fmtRM(w.cash)} (in hand), wallet net ${C.fmtRM(w.grabpay)}</span>
-    <span class="sub">Into wallet ${C.fmtRM(w.credits)} (wallet net, incentives, tips)</span>
+    <span class="sub">Into wallet ${C.fmtRM(w.credits)} (wallet net, incentives, tips, cashback)</span>
     <span class="sub">Out of wallet: deductions ${C.fmtRM(w.deductions)}, cash-outs ${C.fmtRM(w.cashout)}${w.pending ? ', pending ' + C.fmtRM(w.pending) : ''}</span>
     <span class="sub">Expected balance ${C.fmtRM(w.closing)}${w.check ? `, app showed ${C.fmtRM(w.check.actual)}` : ''}</span>
     ${w.feeWarn ? '<span class="sub neg">Session fees and wallet deductions both exist. Check they are not the same charge.</span>' : ''}</span>
@@ -311,8 +320,8 @@ function repWallet() {
   return `<button class="btn" style="margin:0 0 4px" data-act="addwallet">Add wallet entry</button>
   <h2>How you were paid</h2>
   <div class="grid">${tile('Cash collected', C.fmtRM(cash), 'paid to you, not in wallet')}${tile('Wallet net earnings', C.fmtRM(pay), 'after Grab commission')}
-  ${tile('Incentives', C.fmtRM(sumBy(ss, 'incentives')), 'entered separately')}${tile('Tips', C.fmtRM(sumBy(ss, 'tips')), 'entered separately')}</div>
-  <p class="mut">Your end-of-day wallet figure is your net earnings, after Grab's commission. Enter it on each session as wallet net, and enter cash collected separately. Cash never enters the wallet. Because commission is already taken off, do not enter it again here. Cash-outs only move money you already earned.</p>
+  ${tile('Incentives', C.fmtRM(sumBy(ss, 'incentives')), 'entered separately')}${tile('Tips', C.fmtRM(sumBy(ss, 'tips')), 'entered separately')}${tile('Cashback', C.fmtRM(sumBy(ss, 'cashback')), 'credited the day after the jobs')}${tile('Cash float', C.fmtRM(S.floatSen), 'your own money, not income')}</div>
+  <p class="mut">Your end-of-day wallet figure is your net earnings, after Grab's commission. Enter it on each session as wallet net, and enter cash collected separately. Cash never enters the wallet. Because commission is already taken off, do not enter it again here. Cashback arrives the day after the jobs, so enter it on the session of the day it is credited. Your cash float is your own money for giving change and is never counted as income. Cash-outs only move money you already earned.</p>
   <h2>Grab wallet</h2>
   <div class="grid">${tile('Expected balance', C.fmtRM(bal.balance), 'from sessions and entries')}${tile('Pending cash-outs', C.fmtRM(bal.pending))}
   ${tile('Cashed out (period)', C.fmtRM(cashed))}${tile('Cash-out fees (period)', C.fmtRM(cashed - recv))}
@@ -349,7 +358,7 @@ async function saveMaint(id) {
   await put('maintenance_logs', { ...(id ? maint.find(x => x.id === id) : {}), ...d });
   await load(); $('#sheet').remove(); render(); toast('Maintenance saved');
 }
-const WHINT = { cashout: 'Cash-out to bank (transfer, not income)', deduction: 'Other charge not already in your daily net (reduces profit)', cashback: 'Cashback (adds to profit)', opening: 'Opening wallet balance', balance_check: 'Balance check (what the Grab app shows)' };
+const WHINT = { cashout: 'Cash-out to bank (transfer, not income)', deduction: 'Other charge not already in your daily net (reduces profit)', opening: 'Opening wallet balance', balance_check: 'Balance check (what the Grab app shows)' };
 function openWallet(x) {
   x = x || { date: C.klToday(), type: 'cashout', status: 'completed' };
   const opts = Object.entries(WHINT); if (!WHINT[x.type]) opts.push([x.type, C.WTYPES[x.type]]);
@@ -480,20 +489,65 @@ async function saveSaving(id) {
   await load(); $('#sheet').remove(); render(); toast('Savings saved');
 }
 
+/* ---------- charts and report export ---------- */
+const rmS = v => { if (v == null) return ''; const r = v / 100, a = Math.abs(r); return (r < 0 ? '-' : '') + 'RM' + (a >= 1000 ? (a / 1000).toFixed(1) + 'k' : a >= 10 ? a.toFixed(0) : a.toFixed(2)); };
+const rmF = v => v == null ? '–' : C.fmtRM(Math.round(v));
+const plabel = (k, g) => g === 'month' ? new Date(k + '-01T00:00:00Z').toLocaleDateString('en-MY', { month: 'short', year: '2-digit', timeZone: 'UTC' }) : k.slice(8) + '/' + k.slice(5, 7);
+const METRICS = { gross: ['Gross', 'gross'], profit: ['Net profit', 'profit'], grossPerHr: ['Per hour', 'grossPerHr'], grossPerKm: ['Per km', 'grossPerKm'], profitPerKm: ['Profit per km', 'profitPerKm'] };
+function reportData() {
+  const r = range(), cf = cfg(); let ss = inR(sessions, r); if (chart.area) ss = ss.filter(x => (x.area || '') === chart.area);
+  return { r, cf, ss, series: C.periodSeries(ss, chart.area ? [] : inR(wallet, r), cf, chart.gran, S.weekStart) };
+}
+function vCharts() {
+  const { r, cf, ss, series } = reportData(), recent = series.slice(-30), labels = recent.map(p => plabel(p.key, chart.gran));
+  const areas = [...new Set(sessions.map(x => x.area || '').filter(Boolean))].sort(), m = C.summarise(ss, cf);
+  const chip = (act, key, val, label, on) => `<button class="chip ${on ? 'on' : ''}" data-act="${act}" data-${key}="${val}">${label}</button>`;
+  const mk = METRICS[chart.metric], isMoney = true;
+  const recs = C.usageRecords(inR(sessions, r), inR(trips, r)).filter(x => !chart.purpose || x.purpose === chart.purpose), mc = C.mileageByCategory(recs);
+  const fi = C.fuelIntervals(fuelLogs).intervals.filter(x => x.date >= r[0] && x.date <= r[1]), fm = C.fuelByMonth(inR(fuelLogs, r)).reverse(), mm = C.maintByMonth(inR(maint, r)), sv = C.savingsByMonth(inR(savings, r));
+  const allKm = C.mileageByCategory(C.usageRecords(inR(sessions, r), inR(trips, r))).total, oc = C.ownershipCost(inR(fuelLogs, r), inR(maint, r), allKm);
+  const wd = C.byWeekday(ss, cf), ar = C.byArea(ss, cf), mlabel = k => plabel(k, 'month');
+  const rows = series.slice(-8).reverse().map(p => `<div class="item" style="min-height:44px"><span>${plabel(p.key, chart.gran)}</span><span class="r"><b>${C.fmtRM(p.gross)}</b><span class="sub">profit ${C.fmtRM(p.profit)}</span></span></div>`).join('');
+  return `<div class="grid" style="margin-bottom:8px"><label>Operating area<select id="carea"><option value="">All areas</option>${areas.map(a => `<option ${chart.area === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></label>
+  <label>Trip purpose (mileage)<select id="cpurp"><option value="">All purposes</option>${Object.entries(C.PURPOSES).map(([k, l]) => `<option value="${k}" ${chart.purpose === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+  <div class="grid">${tile('Gross', C.fmtRM(m.gross))}${tile('Net profit', C.fmtRM(m.profit + (chart.area ? 0 : C.walletAdjust(inR(wallet, r)).net)))}${tile('Driving days', new Set(ss.map(x => x.date)).size)}${tile('Per hour', perHr(m.grossPerHr))}</div>
+  <div class="chips" style="margin-top:12px">${['day', 'week', 'month'].map(g => chip('chgran', 'g', g, { day: 'Daily', week: 'Weekly', month: 'Monthly' }[g], chart.gran === g)).join('')}</div>
+  <h2>Gross vs net profit</h2><div class="card">${G.barChart({ labels, series: [{ name: 'Gross', values: recent.map(p => p.gross) }, { name: 'Net profit', values: recent.map(p => p.profit) }], fmt: rmF, axis: rmS })}</div>
+  <div class="list">${rows || ''}</div>
+  <h2>Trend</h2><div class="chips">${Object.entries(METRICS).map(([k, [l]]) => chip('chmetric', 'm', k, l, chart.metric === k)).join('')}</div>
+  <div class="card">${G.lineChart({ labels, series: [{ name: mk[0], values: recent.map(p => p[mk[1]]) }], fmt: rmF, axis: rmS })}</div>
+  <h2>By day of week (average per driving day)</h2><div class="card">${G.barChart({ labels: wd.map(x => x.label), series: [{ name: 'Gross', values: wd.map(x => x.avgGross) }, { name: 'Net profit', values: wd.map(x => x.avgProfit) }], fmt: rmF, axis: rmS })}</div>
+  <h2>By operating area</h2><div class="card">${G.hbars(ar.map(x => ({ label: x.area, value: x.gross, sub: `${perKm(x.grossPerKm)}, ${x.n} sessions` })), v => C.fmtRM(v))}</div>
+  <h2>Fuel efficiency trend</h2><div class="card">${G.lineChart({ labels: fi.map(x => C.fmtDate(x.date).slice(0, 5)), series: [{ name: 'km/L', values: fi.map(x => x.kmPerL) }], fmt: v => C.fmtNum(v) + ' km/L', axis: v => v.toFixed(1) })}</div>
+  <h2>Fuel spend per month</h2><div class="card">${G.barChart({ labels: fm.map(x => mlabel(x[0])), series: [{ name: 'Fuel', values: fm.map(x => x[1]) }], fmt: rmF, axis: rmS })}</div>
+  <h2>Mileage by purpose, ${C.fmtNum(mc.total)} km</h2><div class="card">${G.hbars(Object.entries(C.PURPOSES).filter(([k]) => mc[k] > 0).map(([k, l]) => ({ label: l, value: mc[k], sub: C.fmtNum(mc[k] / mc.total * 100, 0) + '%' })), v => C.fmtNum(v) + ' km')}</div>
+  <h2>Maintenance cost per month</h2><div class="card">${G.barChart({ labels: mm.map(x => mlabel(x.key)), series: [{ name: 'Wear and tear', values: mm.map(x => x.wear) }, { name: 'Insurance, road tax', values: mm.map(x => x.fixed) }], fmt: rmF, axis: rmS })}</div>
+  <h2>Total vehicle ownership cost</h2><div class="list">${line('Fuel bought', C.fmtRM(oc.fuel))}${line('Maintenance and repairs', C.fmtRM(oc.wear))}${line('Insurance and road tax', C.fmtRM(oc.fixed))}${line('<b>Total</b>', C.fmtRM(oc.total))}${line('Per km driven', perKm(oc.perKm))}</div>
+  <h2>Monthly savings performance</h2><div class="card">${G.barChart({ labels: sv.map(x => mlabel(x.key)), series: [{ name: 'Saved (net)', values: sv.map(x => x.net) }], fmt: rmF, axis: rmS })}<p class="mut" style="margin:6px 0 0">Monthly target ${C.fmtRM(S.savingsTargetSen)}.</p></div>
+  <button class="btn" data-act="csvreport">Export this report (CSV)</button>
+  <p class="mut">Charts follow the date range above. Operating area filters the earnings charts. Wallet cashback and deductions are left out when an area is chosen, because they are not tied to an area.</p>`;
+}
+
 /* ---------- backup, sample data ---------- */
-async function exportBackup() {
-  const data = await dumpAll(), name = `driveledger-backup-${C.klToday()}.json`;
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), file = new File([blob], name, { type: 'application/json' });
+async function saveFile(name, text, type) {
+  const blob = new Blob([text], { type }), file = new File([blob], name, { type });
   try { if (navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] }); else throw 0; }
-  catch (e) { if (e?.name === 'AbortError') return; const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); }
+  catch (e) { if (e?.name === 'AbortError') return false; const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); }
+  return true;
+}
+async function exportBackup() {
+  if (!(await saveFile(`driveledger-backup-${C.klToday()}.json`, JSON.stringify(await dumpAll(), null, 2), 'application/json'))) return;
   S.lastBackup = new Date().toISOString(); await put('application_settings', S); render(); toast('Backup exported');
+}
+async function storageInfo() {
+  const el = $('#pstat'); if (!el || !navigator.storage) return;
+  const p = await navigator.storage.persisted?.(), e = await navigator.storage.estimate?.();
+  el.textContent = `Persistent storage: ${p ? 'granted' : 'not granted'}${e?.usage != null ? `. Using ${(e.usage / 1048576).toFixed(1)} MB` : ''}. Even when granted, iOS can clear website data if you delete it or reset the phone, so keep backups.`;
 }
 async function importBackup(file) {
   try {
     const d = JSON.parse(await file.text());
-    if (d.app !== 'DriveLedger') throw new Error('This is not a DriveLedger backup.');
-    if (!Number.isInteger(d.schemaVersion) || d.schemaVersion > DB_VERSION) throw new Error('Backup is from a newer app version.');
-    for (const k of ['grab_sessions', 'application_settings']) if (!Array.isArray(d[k])) throw new Error('Backup is missing data: ' + k);
+    const bad = validateBackup(d, DB_VERSION); if (bad) throw new Error(bad);
     if (!confirm(`Replace ALL current data with this backup (${d.grab_sessions.length} sessions, exported ${d.exportedAt?.slice(0, 10)})? This cannot be undone.`)) return;
     await replaceAll(d);
     const st = (await all('application_settings')).find(x => x.id === 'main'); S = { ...DEFAULTS, ...st };
@@ -518,7 +572,7 @@ async function loadSample() {
     } else {
       const km = 150 + k * 4;
       await mk('grab_sessions', { date, start: '07:00', end: '16:30', odoStart: odo, odoEnd: odo + km, onlineHours: 8 + (k % 3) * .5, trips: 16 + k % 6,
-        cashless: 5200 + k * 130, cash: 1200 + (k % 5) * 160, incentives: k % 4 === 0 ? 1000 : 0, tips: k % 3 * 100, fee: 0, feeIncluded: true, tolls: k % 5 === 0 ? 350 : 0, parking: 0, otherExp: 0, area: ['KLCC', 'Bangsar', 'Mid Valley', 'Petaling Jaya'][k % 4] });
+        cashless: 5200 + k * 130, cash: 1200 + (k % 5) * 160, cashback: k % 4 === 1 ? 200 : 0, floatUsed: 1000, cashCounted: k % 2 === 0 ? 2200 + (k % 5) * 160 : null, incentives: k % 4 === 0 ? 1000 : 0, tips: k % 3 * 100, fee: 0, feeIncluded: true, tolls: k % 5 === 0 ? 350 : 0, parking: 0, otherExp: 0, area: ['KLCC', 'Bangsar', 'Mid Valley', 'Petaling Jaya'][k % 4] });
       odo += km;
     }
     if (i === 9) odo += 18; // deliberate unrecorded gap, to show the mileage check
@@ -529,9 +583,8 @@ async function loadSample() {
   await load();
   const made = [], add = async x => { made.push(await mk('wallet_transactions', { status: 'completed', ...x })); };
   await add({ date: C.addDays(t, -16), type: 'opening', amount: 5000 });
-  await add({ date: C.addDays(t, -6), type: 'cashback', amount: 350 });
   const wk = {};
-  for (const x of sessions) { const w = C.weekStartOf(x.date, S.weekStart), o = (wk[w] ??= { inn: 0, c: 0 }); o.inn += x.cashless + x.tips + x.incentives; o.c += x.cash; }
+  for (const x of sessions) { const w = C.weekStartOf(x.date, S.weekStart), o = (wk[w] ??= { inn: 0, c: 0 }); o.inn += x.cashless + x.tips + x.incentives + (x.cashback || 0); o.c += x.cash; }
   const keys = Object.keys(wk).sort(); let n = 0;
   for (const w of keys) {
     const o = wk[w], d = C.addDays(w, 6) > t ? t : C.addDays(w, 6), last = ++n === keys.length, co = Math.round(o.inn * 0.9);
@@ -550,6 +603,7 @@ async function loadSample() {
 
 /* ---------- events ---------- */
 document.addEventListener('click', async e => {
+  const tip = e.target.closest('[data-tip]'); if (tip) { tip.closest('.chart').querySelector('.cap').textContent = tip.dataset.tip; return; }
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act; if (a === 'nav' || a === 'saveset' || a === 'savesession' || a === 'savetrip' || a === 'savefuel' || a === 'savemaint' || a === 'savewallet' || a === 'savecommit' || a === 'savecat' || a === 'savesaving') e.preventDefault();
   if (a === 'nav') { view = b.dataset.v; render(); }
@@ -560,6 +614,11 @@ document.addEventListener('click', async e => {
   else if (a === 'addtrip') openTrip();
   else if (a === 'addfuel') openFuel();
   else if (a === 'addmaint') openMaint();
+  else if (a === 'chgran') { chart.gran = b.dataset.g; render(); }
+  else if (a === 'chmetric') { chart.metric = b.dataset.m; render(); }
+  else if (a === 'persist') { const ok = await navigator.storage?.persist?.(); toast(ok ? 'Persistent storage granted' : 'iOS did not grant it'); storageInfo(); }
+  else if (a === 'csv') { const d = datasets({ sessions, trips, fuelLogs, maint, wallet, commits, cats, savings }, C, cfg())[b.dataset.d]; if (await saveFile(`driveledger-${b.dataset.d}-${C.klToday()}.csv`, toCSV(d.cols, d.rows), 'text/csv')) toast('CSV exported'); }
+  else if (a === 'csvreport') { const rd = reportData(); if (await saveFile(`driveledger-report-${chart.gran}-${C.klToday()}.csv`, toCSV(reportCols, rd.series), 'text/csv')) toast('Report exported'); }
   else if (a === 'mprev' || a === 'mnext') { finMonth = C.shiftMonth(finMonth, a === 'mprev' ? -1 : 1); render(); }
   else if (a === 'scen') { S.scenario = b.dataset.s; await put('application_settings', S); render(); }
   else if (a === 'additem') openCommit(null, b.dataset.cat);
@@ -596,7 +655,7 @@ document.addEventListener('click', async e => {
   else if (a === 'saveset') {
     const g = n => $('#setf').elements[n].value, pos = (v, d) => (C.num(v) > 0 ? C.num(v) : d);
     S = { ...S, reserveSenPerKm: Math.max(0, Math.round((C.num(g('reserve')) || 0) * 100)), kmPerL: pos(g('kmPerL'), S.kmPerL), fuelSenPerL: Math.round(pos(g('price'), S.fuelSenPerL / 100) * 100),
-      weekStart: +g('ws'), useMeasured: g('fb') === '1', allocateFixed: g('af') === '1', remindDays: Math.round(pos(g('rd'), 30)), remindKm: Math.round(pos(g('rk'), 500)), salarySen: Math.round((C.num(g('sal')) || 0) * 100), savingsTargetSen: Math.round((C.num(g('tgt')) || 0) * 100), grabMode: g('gm'), grabPlanSen: Math.round((C.num(g('gp')) || 0) * 100), theme: g('theme'), backupRemindDays: Math.round(pos(g('remind'), 7)) };
+      weekStart: +g('ws'), useMeasured: g('fb') === '1', allocateFixed: g('af') === '1', remindDays: Math.round(pos(g('rd'), 30)), remindKm: Math.round(pos(g('rk'), 500)), salarySen: Math.round((C.num(g('sal')) || 0) * 100), savingsTargetSen: Math.round((C.num(g('tgt')) || 0) * 100), grabMode: g('gm'), grabPlanSen: Math.round((C.num(g('gp')) || 0) * 100), floatSen: Math.max(0, Math.round((C.num(g('fl')) || 0) * 100)), theme: g('theme'), backupRemindDays: Math.round(pos(g('remind'), 7)) };
     await put('application_settings', S); applyTheme(); render(); toast('Settings saved');
   }
   else if (a === 'export') exportBackup();
@@ -612,6 +671,8 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'file' && e.target.files[0]) { importBackup(e.target.files[0]); e.target.value = ''; }
+  if (e.target.id === 'carea') { chart.area = e.target.value; render(); }
+  if (e.target.id === 'cpurp') { chart.purpose = e.target.value; render(); }
   if (e.target.id === 'cf') { filter.from = e.target.value; render(); }
   if (e.target.id === 'ct') { filter.to = e.target.value; render(); }
 });

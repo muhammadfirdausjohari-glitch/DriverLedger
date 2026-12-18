@@ -44,3 +44,9 @@ label.chk{display:flex;align-items:center;gap:10px;color:var(--ink)}label.chk in
 .irow .main{flex:1;display:flex;justify-content:space-between;gap:12px;align-items:center;text-align:left;border:0;background:none;color:inherit;font:inherit;padding:12px 8px 12px 14px;min-height:48px}
 .irow .x{width:52px;border:0;border-left:1px solid var(--line);background:none;color:var(--mut);font-size:16px}
 .item.add{justify-content:center;align-items:center;color:var(--acc);font-weight:700;min-height:48px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
+.chart svg{width:100%;height:auto;display:block}.chart text{fill:var(--mut);font-size:10px}.chart line{stroke:var(--line);stroke-width:1}
+.chart .c0{--c:var(--acc)}.chart .c1{--c:#d99a1f}.legend .c0{--c:var(--acc)}.legend .c1{--c:#d99a1f}
+.chart rect.b{fill:var(--c)}.chart rect.hit,.chart circle.hit{fill:transparent}.chart path.l{stroke:var(--c);fill:none;stroke-width:2;stroke-linejoin:round}.chart circle:not(.hit){fill:var(--c)}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--mut);margin-bottom:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;background:var(--c)}
+.cap{font-size:13px;color:var(--mut);min-height:20px;margin-top:4px}
