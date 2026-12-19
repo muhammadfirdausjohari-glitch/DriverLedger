@@ -1,22 +1,37 @@
 // Pure calculation functions. No DOM or database access. Money = integer sen.
-export const toSen = v => { const n = parseFloat(String(v ?? '').replace(/,/g, '')); return Number.isFinite(n) ? Math.round(n * 100) : 0; };
-export const num = v => { const n = parseFloat(String(v ?? '').replace(/,/g, '')); return Number.isFinite(n) ? n : null; };
+export const num = v => {
+  const t=String(v??'').trim();
+  if(!t||! /^[-+]?(?:\d+(?:\.\d*)?|\.\d+|\d{1,3}(?:,\d{3})+(?:\.\d+)?)$/.test(t)) return null;
+  const n=Number(t.replace(/,/g,''));return Number.isFinite(n)&&Math.abs(n)<=Number.MAX_SAFE_INTEGER/100?n:null;
+};
+export const toSen = v => {const n=num(v);return n==null?0:Math.round(n*100);};
 export const fmtRM = s => s == null ? '–' : (s < 0 ? '-' : '') + 'RM' + (Math.abs(s) / 100).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const fmtNum = (n, d = 1) => n == null ? '–' : n.toLocaleString('en-MY', { minimumFractionDigits: d, maximumFractionDigits: d });
 export const fmtDate = s => s ? s.split('-').reverse().join('/') : '';
-export const klToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur' }).format(new Date());
+export const klToday = () => {
+ const p=Object.fromEntries(new Intl.DateTimeFormat('en-MY',{timeZone:'Asia/Kuala_Lumpur',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date()).map(x=>[x.type,x.value]));
+ return p.year+'-'+p.month+'-'+p.day;
+};
 const safeDiv = (a, b) => (b > 0 ? a / b : null);
 
 export function minutesBetween(start, end) {
   if (!start || !end) return null;
   const [a, b] = start.split(':').map(Number), [c, d] = end.split(':').map(Number);
   let m = (c * 60 + d) - (a * 60 + b);
-  if (m <= 0) m += 1440; // crosses midnight
+  if (m < 0) m += 1440; // crosses midnight
   return m;
 }
 
 export function fuelSenPerKm(set) { return set.fuelSenPerKmOverride ?? (set.kmPerL > 0 ? set.fuelSenPerL / set.kmPerL : 0); }
 
+export function snapshotRates(set) {
+ return {fuelRateSenPerKm:fuelSenPerKm(set),reserveRateSenPerKm:set.reserveSenPerKm||0,rateBasis:'recorded'};
+}
+// Best available measurement at or before each old session; if not measured, use configured estimate.
+export function legacyRates(session,set,logs){
+  const rate=fuelRate(logs.filter(x=>x.date<=session.date));
+  return {...snapshotRates({...set,fuelSenPerKmOverride:set.useMeasured&&rate.measured?rate.senPerKm:null}),rateBasis:'legacy-estimate'};
+}
 export function sessionCalc(s, set) {
   const distance = Math.max(0, (s.odoEnd ?? 0) - (s.odoStart ?? 0));
   const minutes = minutesBetween(s.start, s.end);
@@ -25,25 +40,25 @@ export function sessionCalc(s, set) {
   const feeDeducted = s.feeIncluded ? 0 : (s.fee || 0);
   const direct = (s.tolls || 0) + (s.parking || 0) + (s.otherExp || 0);
   const netBefore = gross - feeDeducted - direct;
-  const fuel = Math.round(distance * fuelSenPerKm(set));
-  const reserve = Math.round(distance * (set.reserveSenPerKm || 0));
+  const fuel = Math.round(distance * (Number.isFinite(s.fuelRateSenPerKm) ? s.fuelRateSenPerKm : fuelSenPerKm(set)));
+  const reserve = Math.round(distance * (Number.isFinite(s.reserveRateSenPerKm) ? s.reserveRateSenPerKm : (set.reserveSenPerKm || 0)));
   const profit = netBefore - fuel - reserve;
   return {
-    distance, minutes, hours, gross, feeDeducted, direct, netBefore, fuel, reserve, profit,
+    distance, minutes, hours, hoursKnown:s.onlineHours!=null||minutes!=null, gross, feeDeducted, direct, netBefore, fuel, reserve, profit,
     margin: gross > 0 ? profit / gross * 100 : null,
-    grossPerKm: safeDiv(gross, distance), grossPerHr: safeDiv(gross, hours), profitPerKm: safeDiv(profit, distance),
+    grossPerKm: safeDiv(gross, distance), grossPerHr: safeDiv(gross, hours), profitPerKm: safeDiv(profit, distance), profitPerHr:safeDiv(profit,hours),
   };
 }
 
 export function summarise(list, set) {
-  const t = { n: list.length, trips: 0, hours: 0, km: 0, gross: 0, feeDeducted: 0, direct: 0, netBefore: 0, fuel: 0, reserve: 0, profit: 0 };
+  const t = { n: list.length, unknownHours:0, trips: 0, hours: 0, km: 0, gross: 0, feeDeducted: 0, direct: 0, netBefore: 0, fuel: 0, reserve: 0, profit: 0 };
   for (const s of list) {
     const c = sessionCalc(s, set);
-    t.trips += s.trips || 0; t.hours += c.hours; t.km += c.distance;
+    if(!c.hoursKnown||c.hours<=0)t.unknownHours++;t.trips += s.trips || 0; t.hours += c.hours; t.km += c.distance;
     for (const k of ['gross', 'feeDeducted', 'direct', 'netBefore', 'fuel', 'reserve', 'profit']) t[k] += c[k];
   }
   t.margin = t.gross > 0 ? t.profit / t.gross * 100 : null;
-  t.grossPerKm = safeDiv(t.gross, t.km); t.grossPerHr = safeDiv(t.gross, t.hours); t.profitPerKm = safeDiv(t.profit, t.km);
+  t.grossPerKm = safeDiv(t.gross, t.km); t.grossPerHr = t.unknownHours?null:safeDiv(t.gross, t.hours); t.profitPerKm = safeDiv(t.profit, t.km); t.profitPerHr=t.unknownHours?null:safeDiv(t.profit,t.hours);
   return t;
 }
 
@@ -67,14 +82,14 @@ export function rangeFor(key, today, weekStart = 1, custom = {}) {
 }
 
 /* ---------- Phase 2: shared mileage ---------- */
-export const PURPOSES = { grabcar: 'GrabCar', partner_commute: "Partner's commute", personal: 'Personal use', household: 'Household errands', long_distance: 'Long-distance', other: 'Other' };
+export const PURPOSES = { grabcar: 'GrabCar', partner_commute: "Partner's commute", personal: 'Personal use', household: 'Household errands', long_distance: 'Long-distance', other: 'Other', unclassified: 'Unclassified mileage' };
 export function usageRecords(sessions, trips) {
   const m = (x, kind, purpose, label) => ({ id: x.id, kind, purpose, date: x.date, odoStart: x.odoStart, odoEnd: x.odoEnd, km: Math.max(0, x.odoEnd - x.odoStart), label, driver: x.driver, sample: x.sample });
   return [...sessions.map(s => m(s, 'session', 'grabcar', s.area || 'GrabCar session')), ...trips.map(t => m(t, 'trip', t.purpose, t.description || PURPOSES[t.purpose]))];
 }
 export function mileageByCategory(recs) {
   const t = { total: 0 }; for (const k in PURPOSES) t[k] = 0;
-  for (const r of recs) { t[r.purpose] = (t[r.purpose] || 0) + r.km; t.total += r.km; }
+  for (const r of recs) { const k=Object.hasOwn(PURPOSES,r.purpose)?r.purpose:'unclassified';t[k] += r.km;t.total += r.km; }
   return t;
 }
 // Overlapping odometer ranges and unrecorded gaps, across all records.
@@ -144,16 +159,21 @@ export function maintTotals(logs) {
 // Only cashback (+) and deductions (-) affect profit. Earnings, incentives, cash fares and
 // cash-outs are reconciliation only, because income already comes from sessions.
 export function walletAdjust(w) {
-  let cashback = 0, deduction = 0;
-  for (const t of w) { if (t.type === 'cashback') cashback += t.amount || 0; else if (t.type === 'deduction') deduction += t.amount || 0; }
-  return { cashback, deduction, net: cashback - deduction };
+  let cashback=0,deduction=0,cashoutFees=0;
+  for(const t of w){
+    if(t.status==='pending')continue;
+    if(t.type==='cashback')cashback+=t.amount||0;
+    else if(t.type==='deduction')deduction+=t.amount||0;
+    else if(t.type==='cashout'&&t.feeAlreadyRecorded===false&&t.received!=null)cashoutFees+=Math.max(0,(t.amount||0)-t.received);
+  }
+  return {cashback,deduction,cashoutFees,net:cashback-deduction-cashoutFees};
 }
 export function cashFlow(ss, tr, fuel, maint, wallet, set) {
   const m = summarise(ss, set), tot = mileageByCategory(usageRecords(ss, tr)).total, share = tot > 0 ? m.km / tot : 0;
   const fuelPaid = sumK(fuel, 'amount'), mt = maintTotals(maint), adj = walletAdjust(wallet);
   const fuelShare = Math.round(fuelPaid * share), maintShare = Math.round(mt.wear * share), fixedShare = set.allocateFixed ? Math.round(mt.fixed * share) : 0;
   const net = m.gross - m.feeDeducted - m.direct - fuelShare - maintShare - fixedShare + adj.net;
-  return { gross: m.gross, fees: m.feeDeducted, direct: m.direct, share, fuelShare, maintShare, fixedShare, cashback: adj.cashback, deduction: adj.deduction, net,
+  return { gross: m.gross, fees: m.feeDeducted, direct: m.direct, share, fuelShare, maintShare, fixedShare, cashback: adj.cashback, deduction: adj.deduction, cashoutFees:adj.cashoutFees, net,
     otherPaid: (fuelPaid - fuelShare) + (mt.wear - maintShare) + (mt.fixed - fixedShare) };
 }
 // Reserve accrued (GrabCar km x rate) against GrabCar's km-share of actual wear-and-tear spend. Never both in one profit figure.
@@ -202,7 +222,7 @@ export function walletWeekly(sessions, wallet, ws = 1) {
     else if (t.type === 'balance_check' && (!w.check || t.date >= w.check.date)) w.check = { date: t.date, actual: a };
   }
   return Object.values(W).map(w => {
-    const credits = w.grabpay + w.incentives + w.tips + w.cashbackS, closing = walletExpected(sessions, wallet, addDays(w.week, 6));
+    const credits = w.grabpay + w.incentives + w.tips + w.cashbackS + w.cashback, closing = walletExpected(sessions, wallet, addDays(w.week, 6));
     const diff = w.check ? w.check.actual - walletExpected(sessions, wallet, w.check.date) : null;
     return { ...w, credits, closing, diff, status: diff == null ? 'none' : Math.abs(diff) > 100 ? 'diff' : 'ok', feeWarn: w.sessionFees > 0 && w.deductions > 0 };
   }).sort((a, b) => b.week.localeCompare(a.week));
@@ -255,12 +275,12 @@ export function budgetCards(cats, commits, scenario, income, sv) {
 export const floatCash = (counted, float) => counted == null ? null : counted - (float || 0);
 export const periodKey = (date, gran, ws = 1) => gran === 'day' ? date : gran === 'week' ? weekStartOf(date, ws) : date.slice(0, 7);
 export function periodSeries(sessions, wallet, set, gran = 'day', ws = 1) {
-  const P = {}, g = k => (P[k] ??= { key: k, list: [], adj: 0 });
-  for (const s of sessions) g(periodKey(s.date, gran, ws)).list.push(s);
-  for (const t of wallet) if (t.type === 'cashback' || t.type === 'deduction') g(periodKey(t.date, gran, ws)).adj += t.type === 'cashback' ? t.amount : -t.amount;
+  const P = {}, g = k => (P[k] ??= { key:k,list:[],wallet:[] });
+  for(const s of sessions)g(periodKey(s.date,gran,ws)).list.push(s);
+  for(const t of wallet)if(['cashback','deduction','cashout'].includes(t.type))g(periodKey(t.date,gran,ws)).wallet.push(t);
   return Object.values(P).sort((a, b) => a.key.localeCompare(b.key)).map(p => {
-    const m = summarise(p.list, set), profit = m.profit + p.adj;
-    return { key: p.key, n: m.n, gross: m.gross, profit, km: m.km, hours: m.hours, grossPerHr: m.grossPerHr, grossPerKm: m.grossPerKm, profitPerKm: m.km > 0 ? profit / m.km : null };
+    const m=summarise(p.list,set),a=walletAdjust(p.wallet),profit=m.profit+a.net,gross=m.gross+a.cashback;
+    return {key:p.key,n:m.n,gross,profit,km:m.km,hours:m.hours,grossPerHr:m.unknownHours?null:safeDiv(gross,m.hours),grossPerKm:safeDiv(gross,m.km),profitPerKm:safeDiv(profit,m.km),profitPerHr:m.unknownHours?null:safeDiv(profit,m.hours)};
   });
 }
 export const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -270,8 +290,8 @@ export function byWeekday(sessions, set) {
   return out.map(o => { const m = summarise(o.list, set); return { label: o.label, days: o.days.size, gross: m.gross, profit: m.profit, avgGross: o.days.size ? m.gross / o.days.size : 0, avgProfit: o.days.size ? m.profit / o.days.size : 0 }; });
 }
 export function byArea(sessions, set) {
-  const A = {}; for (const s of sessions) (A[s.area || '(no area)'] ??= []).push(s);
-  return Object.entries(A).map(([area, list]) => { const m = summarise(list, set); return { area, n: m.n, gross: m.gross, profit: m.profit, km: m.km, grossPerKm: m.grossPerKm, grossPerHr: m.grossPerHr }; }).sort((a, b) => b.gross - a.gross);
+  const A = Object.create(null); for (const s of sessions) (A[s.area || '(no area)'] ??= []).push(s);
+  return Object.entries(A).map(([area, list]) => { const m = summarise(list, set); return { area, n: m.n, gross: m.gross, profit: m.profit, km: m.km, grossPerKm:m.grossPerKm,grossPerHr:m.grossPerHr,profitPerKm:m.profitPerKm,profitPerHr:m.profitPerHr }; }).sort((a,b)=>(b.profitPerHr??-Infinity)-(a.profitPerHr??-Infinity)||b.n-a.n);
 }
 export function maintByMonth(logs) {
   const M = {}; for (const l of logs) { const o = (M[l.date.slice(0, 7)] ??= { key: l.date.slice(0, 7), wear: 0, fixed: 0 }); FIXED_CATS.includes(l.category) ? o.fixed += l.total || 0 : o.wear += l.total || 0; }

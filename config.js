@@ -1,0 +1,2 @@
+// Local defaults only; no personal financial data.
+export const DEFAULTS = { id: 'main', reserveSenPerKm: 8, kmPerL: 20, fuelSenPerL: 205, weekStart: 1, theme: 'auto', lastBackup: null, backupRemindDays: 7, useMeasured: true, allocateFixed: false, remindDays: 30, remindKm: 500, salarySen: 0, savingsTargetSen: 0, grabMode: 'actual', grabPlanSen: 0, scenario: 'current', floatSen: 0, fuelType: 'RON95' };

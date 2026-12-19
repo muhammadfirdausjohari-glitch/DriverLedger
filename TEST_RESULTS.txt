@@ -1,0 +1,28 @@
+npm warn Unknown env config "http-proxy". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> driveledger@2.0.0 test
+> node --test tests/*.test.mjs
+
+✔ strict numeric parsing and integer sen (1.757245ms)
+✔ same time is zero; overnight is valid (0.283228ms)
+✔ session calculation, rate snapshot and financial precision (0.487741ms)
+✔ cash float excluded (0.214747ms)
+✔ wallet fees and standalone cashback, legacy unknown fees excluded (2.565398ms)
+✔ cash-outs are transfers, not income; cash fares excluded from wallet (0.238011ms)
+✔ overlap and unclassified mileage gap (0.600266ms)
+✔ full-tank intervals include intermediate partial fill (0.550072ms)
+✔ missing hours suppress aggregate profit/hour (0.379691ms)
+✔ area rankings use net hourly rate, not earnings (0.720563ms)
+✔ savings exclude housing cashback (0.286272ms)
+✔ v1 complete backup accepted; invalid or partial rejected (0.970692ms)
+✔ v1→v2 migration preserves object stores (0.307634ms)
+✔ CSV escaping, snapshots, report profit per hour (1.793748ms)
+✔ startup, sample load, all page templates and all key forms (44.729904ms)
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2447.68892
